@@ -62,22 +62,6 @@ function loadImage(src: string): Promise<HTMLImageElement> {
   });
 }
 
-function formatDateEs(iso: string | null | undefined): string {
-  if (!iso) return "—";
-  try {
-    const part = iso.split("T")[0].split(" ")[0];
-    const [y, m, d] = part.split("-").map(Number);
-    if (!y || !m || !d) return "—";
-    return new Date(y, m - 1, d).toLocaleDateString("es-CR", {
-      year: "numeric",
-      month: "short",
-      day: "numeric",
-    });
-  } catch {
-    return "—";
-  }
-}
-
 function formatNota(grade: number | null, status: string): string {
   if (grade != null && grade !== undefined) return formatGrade(grade);
   if (status === "cursando") return "En curso";
@@ -348,18 +332,14 @@ export async function generateStudentCertificationReport({
   const sorted = sortEnrollments(enrollments);
   const tableBody: string[][] =
     sorted.length === 0
-      ? [["—", "No hay cursos registrados", "—", "—", "—", "—"]]
-      : sorted.map((e) => {
-          const fe = e.created_at || e.updated_at;
-          return [
-            e.course_code || "—",
-            e.course_name || "—",
-            formatNota(e.grade, e.status),
-            `${e.period_display || "?"} - ${e.year}`,
-            formatDateEs(fe),
-            getStatusLabel(e.status),
-          ];
-        });
+      ? [["—", "No hay cursos registrados", "—", "—", "—"]]
+      : sorted.map((e) => [
+          e.course_code || "—",
+          e.course_name || "—",
+          formatNota(e.grade, e.status),
+          `${e.period_display || "?"} - ${e.year}`,
+          getStatusLabel(e.status),
+        ]);
 
   /** Space left blank at bottom so the single-line footer does not touch the table. */
   const pageFooterReservedMm = 6.5;
@@ -367,7 +347,7 @@ export async function generateStudentCertificationReport({
   autoTable(doc, {
     startY: y,
     showHead: "everyPage",
-    head: [["Código", "Curso", "Nota", "Semestre", "Fecha", "Estado"]],
+    head: [["Código", "Curso", "Nota", "Semestre", "Estado"]],
     body: tableBody,
     margin: {
       left: margin,
@@ -390,11 +370,10 @@ export async function generateStudentCertificationReport({
     },
     columnStyles: {
       0: { cellWidth: 22 },
-      1: { cellWidth: 52 },
+      1: { cellWidth: 80 },
       2: { cellWidth: 16, halign: "center" },
       3: { cellWidth: 28 },
-      4: { cellWidth: 28 },
-      5: { cellWidth: 22, halign: "center" },
+      4: { cellWidth: 22, halign: "center" },
     },
     willDrawPage: (data) => {
       if (data.pageNumber <= 1) return;
@@ -418,7 +397,7 @@ export async function generateStudentCertificationReport({
         if (row) {
           const bg = STATUS_COLORS[row.status];
           const fg = STATUS_TEXT_COLORS[row.status];
-          if (data.column.index === 5 && bg) {
+          if (data.column.index === 4 && bg) {
             data.cell.styles.fillColor = bg;
             if (fg) data.cell.styles.textColor = fg;
             data.cell.styles.fontStyle = "bold";
