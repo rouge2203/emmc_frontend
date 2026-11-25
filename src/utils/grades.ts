@@ -86,3 +86,77 @@ export function validateGrade(
 function de(label: string): string {
   return label.startsWith("el ") ? `del ${label.slice(3)}` : `de ${label}`;
 }
+
+/* -------------------------------------------------------------------------
+ * Trabajo cotidiano (50% of the final grade)
+ *
+ * One formula, used by the teacher, admin and student pages, so the three of
+ * them can never show three different averages for the same course.
+ * ---------------------------------------------------------------------- */
+
+export type AbsenceKind = "justificada" | "injustificada";
+
+export interface WeeklyAbsence {
+  week: number;
+  kind: AbsenceKind;
+  reason: string | null;
+}
+
+/** Weeks that leave the average entirely. */
+export function justifiedWeeks(absences: WeeklyAbsence[]): Set<number> {
+  return new Set(
+    (absences ?? [])
+      .filter((a) => a.kind === "justificada")
+      .map((a) => a.week),
+  );
+}
+
+/**
+ * How many weeks the average actually divides by: the course's weeks minus the
+ * justified absences. An unjustified absence stays in, counting as a zero.
+ */
+export function countedWeekCount(
+  weekDuration: number,
+  absences: WeeklyAbsence[],
+): number {
+  const justified = justifiedWeeks(absences);
+  let counted = 0;
+  for (let week = 1; week <= weekDuration; week++) {
+    if (!justified.has(week)) counted++;
+  }
+  return counted;
+}
+
+/**
+ * The trabajo cotidiano share of the final grade, from 0 to 50.
+ *
+ * Each counted week is worth 10 points, and so is each "Asistencia a Recital".
+ * A week with no grade counts as zero; a week with a justified absence is not
+ * counted at all, on either side of the division.
+ */
+export function dailyWorkPercentage(input: {
+  weekDuration: number;
+  weekPoints: (week: number) => number | null;
+  absences: WeeklyAbsence[];
+  asistenciaGrades: (number | null)[];
+}): number {
+  const { weekDuration, weekPoints, absences, asistenciaGrades } = input;
+  const justified = justifiedWeeks(absences);
+
+  let totalPoints = 0;
+  let countedWeeks = 0;
+  for (let week = 1; week <= weekDuration; week++) {
+    if (justified.has(week)) continue;
+    countedWeeks++;
+    totalPoints += weekPoints(week) ?? 0;
+  }
+
+  for (const grade of asistenciaGrades) {
+    totalPoints += grade ?? 0;
+  }
+
+  const maxPossible = countedWeeks * 10 + asistenciaGrades.length * 10;
+  if (maxPossible === 0) return 0;
+
+  return (totalPoints / maxPossible) * 50;
+}

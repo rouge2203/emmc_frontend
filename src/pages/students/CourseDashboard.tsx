@@ -30,6 +30,11 @@ import ContentPreviewDrawer from "../../components/drawers/student_drawers/Conte
 import CourseProgram, {
   COURSE_PROGRAM_WEEK,
 } from "../../components/CourseProgram";
+import {
+  countedWeekCount,
+  dailyWorkPercentage,
+  type WeeklyAbsence,
+} from "../../utils/grades";
 
 interface Schedule {
   id: number;
@@ -150,6 +155,7 @@ export default function CourseDashboard() {
   const [error, setError] = useState<string | null>(null);
   const [courseData, setCourseData] = useState<CourseData | null>(null);
   const [dailyWork, setDailyWork] = useState<DailyWork | null>(null);
+  const [absences, setAbsences] = useState<WeeklyAbsence[]>([]);
   const [previewItem, setPreviewItem] = useState<
     | { type: "assignment"; data: Assignment }
     | { type: "resource"; data: Resource }
@@ -167,6 +173,7 @@ export default function CourseDashboard() {
       ]);
       setCourseData(courseResponse.data);
       setDailyWork(dailyWorkResponse.data.daily_work);
+      setAbsences(dailyWorkResponse.data.absences ?? []);
     } catch (err: unknown) {
       console.error("Error fetching course data:", err);
       setError("Error al cargar los datos del curso");
@@ -195,35 +202,18 @@ export default function CourseDashboard() {
   // Grade calculations
   const calculateDailyWorkPercentage = (): number => {
     if (!dailyWork || !courseData) return 0;
-    const weekDuration = courseData.enrollment.week_duration;
-    let totalPoints = 0;
-
-    // Sum all weekly work points
-    for (let i = 1; i <= weekDuration; i++) {
-      const weekKey = `week${i}_points` as keyof DailyWork;
-      const points = dailyWork[weekKey] as number | null;
-      if (points !== null) {
-        totalPoints += points;
-      }
-    }
-
-    // Add points from every "Asistencia a Recital N" item
-    const asistenciaRecitals = courseData.assignments.filter(
-      (a) => a.is_concert && /^Asistencia a Recital \d+$/.test(a.title),
-    );
-
-    const asistenciaPoints = asistenciaRecitals.reduce(
-      (sum, a) => sum + (a.grade ?? 0),
-      0,
-    );
-    totalPoints += asistenciaPoints;
-
-    // Max possible: all weeks (10 each) + each asistencia recital (10 each)
-    const maxPossible = weekDuration * 10 + asistenciaRecitals.length * 10;
-    if (maxPossible === 0) return 0;
-
-    // 50% of final grade: (points obtained / max possible points) * 50
-    return (totalPoints / maxPossible) * 50;
+    // Same helper as the teacher and student pages: one formula, so the three
+    // of them can never disagree about the same course's average.
+    return dailyWorkPercentage({
+      weekDuration: courseData.enrollment.week_duration,
+      weekPoints: (week) =>
+        (dailyWork[`week${week}_points` as keyof DailyWork] as number | null) ??
+        null,
+      absences,
+      asistenciaGrades: courseData.assignments
+        .filter((a) => a.is_concert && /^Asistencia a Recital \d+$/.test(a.title))
+        .map((a) => a.grade),
+    });
   };
 
   const calculateExamPercentage = (): number => {
@@ -447,18 +437,43 @@ export default function CourseDashboard() {
                             <h3 className="text-sm font-semibold text-gray-900">
                               Semana {week}
                             </h3>
-                            <span className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs font-medium ring-1 ring-inset ring-gray-200">
-                              <BiCalendarEdit className="h-3 w-3" />
-                              {getDailyWorkGrade(week) !== null ? (
-                                <span className="text-green-700">
-                                  {getDailyWorkGrade(week)}/10
-                                </span>
-                              ) : (
-                                <span className="text-gray-500 hidden sm:inline">
-                                  Sin calificar
-                                </span>
-                              )}
-                            </span>
+                            {absences.find((a) => a.week === week) && (
+                              <span
+                                title={
+                                  absences.find((a) => a.week === week)
+                                    ?.reason ?? undefined
+                                }
+                                className={`inline-flex items-center rounded-md px-1.5 py-0.5 text-xs font-medium ring-1 ring-inset ${
+                                  absences.find((a) => a.week === week)
+                                    ?.kind === "justificada"
+                                    ? "bg-blue-50 text-blue-700 ring-blue-200"
+                                    : "bg-red-50 text-red-700 ring-red-200"
+                                }`}
+                              >
+                                {absences.find((a) => a.week === week)?.kind ===
+                                "justificada"
+                                  ? "Ausencia justificada"
+                                  : "Ausencia injustificada"}
+                              </span>
+                            )}
+                            {/* A justified week is out of the average, so
+                                "Sin calificar" there would read as a missing
+                                grade rather than as one that does not exist. */}
+                            {absences.find((a) => a.week === week)?.kind !==
+                              "justificada" && (
+                              <span className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs font-medium ring-1 ring-inset ring-gray-200">
+                                <BiCalendarEdit className="h-3 w-3" />
+                                {getDailyWorkGrade(week) !== null ? (
+                                  <span className="text-green-700">
+                                    {getDailyWorkGrade(week)}/10
+                                  </span>
+                                ) : (
+                                  <span className="text-gray-500 hidden sm:inline">
+                                    Sin calificar
+                                  </span>
+                                )}
+                              </span>
+                            )}
                           </div>
                           <p className="text-xs text-gray-500 flex flex-wrap items-center gap-2 sm:gap-4">
                             <span className="inline-flex items-center gap-1">
@@ -752,6 +767,20 @@ export default function CourseDashboard() {
               <dd className="mt-1 text-2xl font-semibold text-blue-900">
                 {calculateDailyWorkPercentage().toFixed(1)}%
               </dd>
+              {/* Says out loud why the division changed, so nobody has to
+                  guess why the percentage looks different. */}
+              {countedWeekCount(enrollment.week_duration, absences) <
+                enrollment.week_duration && (
+                <p className="mt-1 text-xs text-blue-700">
+                  {`Promedio sobre ${countedWeekCount(
+                    enrollment.week_duration,
+                    absences,
+                  )} de ${enrollment.week_duration} semanas (${
+                    enrollment.week_duration -
+                    countedWeekCount(enrollment.week_duration, absences)
+                  } con ausencia justificada)`}
+                </p>
+              )}
             </div>
             <div className="shadow-md rounded-lg p-4">
               <dt className="text-sm font-medium text-amber-700">

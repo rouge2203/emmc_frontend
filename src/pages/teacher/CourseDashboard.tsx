@@ -26,6 +26,7 @@ import {
   ClipboardDocumentCheckIcon,
   InformationCircleIcon,
   DocumentTextIcon,
+  UserMinusIcon,
 } from "@heroicons/react/24/outline";
 import { XMarkIcon as XMarkIconSolid } from "@heroicons/react/20/solid";
 import { GiMusicalNotes, GiMusicalScore } from "react-icons/gi";
@@ -41,10 +42,15 @@ import CourseProgram, {
 } from "../../components/CourseProgram";
 import { FaExclamation } from "react-icons/fa";
 import {
+  countedWeekCount,
+  dailyWorkPercentage,
   formatGrade,
   isPartialGradeInput,
+  justifiedWeeks,
   parseGradeInput,
   validateGrade,
+  type AbsenceKind,
+  type WeeklyAbsence,
 } from "../../utils/grades";
 
 interface Schedule {
@@ -172,6 +178,7 @@ export default function CourseDashboard() {
   const [error, setError] = useState<string | null>(null);
   const [courseData, setCourseData] = useState<CourseData | null>(null);
   const [dailyWork, setDailyWork] = useState<DailyWork | null>(null);
+  const [absences, setAbsences] = useState<WeeklyAbsence[]>([]);
 
   // Drawer states
   const [assignmentDrawerOpen, setAssignmentDrawerOpen] = useState(false);
@@ -179,6 +186,13 @@ export default function CourseDashboard() {
   const [gradeDialogOpen, setGradeDialogOpen] = useState(false);
   const [finalizeDialogOpen, setFinalizeDialogOpen] = useState(false);
   const [dailyWorkDialogOpen, setDailyWorkDialogOpen] = useState(false);
+  const [absenceDialogOpen, setAbsenceDialogOpen] = useState(false);
+  const [selectedAbsenceWeek, setSelectedAbsenceWeek] = useState<number | null>(
+    null,
+  );
+  const [formAbsenceKind, setFormAbsenceKind] =
+    useState<AbsenceKind>("justificada");
+  const [formAbsenceReason, setFormAbsenceReason] = useState("");
   const [selectedDailyWorkWeek, setSelectedDailyWorkWeek] = useState<
     number | null
   >(null);
@@ -288,6 +302,8 @@ export default function CourseDashboard() {
       ]);
       setCourseData(courseResponse.data);
       setDailyWork(dailyWorkResponse.data.daily_work);
+      // Older backends do not send it; an absent list simply means no absences.
+      setAbsences(dailyWorkResponse.data.absences ?? []);
     } catch (err: unknown) {
       console.error("Error fetching course data:", err);
       if (!silent) setError("Error al cargar los datos del curso");
@@ -545,8 +561,12 @@ export default function CourseDashboard() {
     try {
       // Build object with all weeks set to 10 points
       const weekDuration = courseData.enrollment.week_duration;
+      const absentWeeks = new Set(absences.map((a) => a.week));
       const allWeeksData: Record<string, number> = {};
       for (let i = 1; i <= weekDuration; i++) {
+        // Any absence already fixed this week's points, and the API refuses a
+        // grade for it, so it is skipped rather than overwritten.
+        if (absentWeeks.has(i)) continue;
         allWeeksData[`week${i}_points`] = 10;
       }
 
@@ -559,6 +579,7 @@ export default function CourseDashboard() {
       if (dailyWork) {
         const updatedDailyWork = { ...dailyWork };
         for (let i = 1; i <= weekDuration; i++) {
+          if (absentWeeks.has(i)) continue;
           updatedDailyWork[`week${i}_points` as keyof DailyWork] = 10;
         }
         setDailyWork(updatedDailyWork);
@@ -572,6 +593,99 @@ export default function CourseDashboard() {
     } catch (err: unknown) {
       console.error("Error assigning all daily work points:", err);
       setNotificationMessage(apiErrorMessage(err, "Error al asignar los puntos"));
+      showErrorToast();
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const getAbsence = (week: number): WeeklyAbsence | undefined =>
+    absences.find((a) => a.week === week);
+
+  const isJustifiedWeek = (week: number): boolean =>
+    getAbsence(week)?.kind === "justificada";
+
+  const openAbsenceDialog = (week: number) => {
+    if (isReadOnly) return;
+    const existing = getAbsence(week);
+    setSelectedAbsenceWeek(week);
+    setFormAbsenceKind(existing?.kind ?? "justificada");
+    setFormAbsenceReason(existing?.reason ?? "");
+    setAbsenceDialogOpen(true);
+  };
+
+  const handleSaveAbsence = async () => {
+    if (selectedAbsenceWeek === null || isReadOnly) return;
+    setSubmitting(true);
+
+    try {
+      const response = await axiosPrivate.post(
+        `courses/weekly-absences/${enrollmentId}`,
+        {
+          week: selectedAbsenceWeek,
+          kind: formAbsenceKind,
+          reason: formAbsenceKind === "justificada" ? formAbsenceReason : null,
+        },
+      );
+      setAbsences(response.data.absences ?? []);
+
+      // The API clears the week for a justificada and writes 0 for an
+      // injustificada; mirror that here instead of refetching.
+      const weekKey = `week${selectedAbsenceWeek}_points`;
+      if (dailyWork) {
+        setDailyWork({
+          ...dailyWork,
+          [weekKey]: formAbsenceKind === "justificada" ? null : 0,
+        });
+      }
+
+      setAbsenceDialogOpen(false);
+      // Like the daily work dialog, the form state is left alone: the dialog is
+      // still mounted for its leave animation and blanking it would delete text
+      // nodes a translator may have reparented.
+      setNotificationMessage(
+        formAbsenceKind === "justificada"
+          ? `Semana ${selectedAbsenceWeek} marcada como ausencia justificada`
+          : `Semana ${selectedAbsenceWeek} marcada como ausencia injustificada`,
+      );
+      showSuccessToast();
+    } catch (err: unknown) {
+      console.error("Error saving absence:", err);
+      setNotificationMessage(
+        apiErrorMessage(err, "Error al guardar la ausencia"),
+      );
+      showErrorToast();
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleRemoveAbsence = async () => {
+    if (selectedAbsenceWeek === null || isReadOnly) return;
+    setSubmitting(true);
+
+    try {
+      const response = await axiosPrivate.delete(
+        `courses/weekly-absences/${enrollmentId}`,
+        { data: { week: selectedAbsenceWeek } },
+      );
+      setAbsences(response.data.absences ?? []);
+
+      const weekKey = `week${selectedAbsenceWeek}_points`;
+      if (dailyWork) {
+        setDailyWork({ ...dailyWork, [weekKey]: null });
+      }
+
+      setAbsenceDialogOpen(false);
+      setNotificationMessage(
+        `Se quitó la ausencia de la semana ${selectedAbsenceWeek}`,
+      );
+      showSuccessToast();
+    } catch (err: unknown) {
+      console.error("Error removing absence:", err);
+      setNotificationMessage(
+        apiErrorMessage(err, "Error al quitar la ausencia"),
+      );
       showErrorToast();
     } finally {
       setSubmitting(false);
@@ -844,37 +958,20 @@ export default function CourseDashboard() {
   };
 
   // Grade calculations
+  /** Every "Asistencia a Recital N", which is worth 10 points like a week. */
+  const getAsistenciaRecitals = () =>
+    courseData?.assignments.filter(
+      (a) => a.is_concert && /^Asistencia a Recital \d+$/.test(a.title),
+    ) ?? [];
+
   const calculateDailyWorkPercentage = (): number => {
     if (!dailyWork || !courseData) return 0;
-    const weekDuration = courseData.enrollment.week_duration;
-    let totalPoints = 0;
-
-    // Sum all weekly work points
-    for (let i = 1; i <= weekDuration; i++) {
-      const weekKey = `week${i}_points` as keyof DailyWork;
-      const points = dailyWork[weekKey] as number | null;
-      if (points !== null) {
-        totalPoints += points;
-      }
-    }
-
-    // Add points from every "Asistencia a Recital N" item
-    const asistenciaRecitals = courseData.assignments.filter(
-      (a) => a.is_concert && /^Asistencia a Recital \d+$/.test(a.title),
-    );
-
-    const asistenciaPoints = asistenciaRecitals.reduce(
-      (sum, a) => sum + (a.grade ?? 0),
-      0,
-    );
-    totalPoints += asistenciaPoints;
-
-    // Max possible: all weeks (10 each) + each asistencia recital (10 each)
-    const maxPossible = weekDuration * 10 + asistenciaRecitals.length * 10;
-    if (maxPossible === 0) return 0;
-
-    // 50% of final grade: (points obtained / max possible points) * 50
-    return (totalPoints / maxPossible) * 50;
+    return dailyWorkPercentage({
+      weekDuration: courseData.enrollment.week_duration,
+      weekPoints: getDailyWorkGrade,
+      absences,
+      asistenciaGrades: getAsistenciaRecitals().map((a) => a.grade),
+    });
   };
 
   const calculateExamPercentage = (): number => {
@@ -918,7 +1015,11 @@ export default function CourseDashboard() {
     const missing: string[] = [];
 
     const weekCount = Math.min(courseData.enrollment.week_duration, 22);
+    const justified = justifiedWeeks(absences);
     for (let i = 1; i <= weekCount; i++) {
+      // A justified absence left this week out of the average, so there is
+      // nothing to grade. Mirrors `missing_grade_items` in the API.
+      if (justified.has(i)) continue;
       if (getDailyWorkGrade(i) === null) {
         missing.push(`Trabajo cotidiano \u2014 Semana ${i}`);
       }
@@ -1238,30 +1339,71 @@ export default function CourseDashboard() {
                       <h3 className="text-sm font-semibold text-gray-900">
                         Semana {week}
                       </h3>
-                      {/* Trabajo Cotidiano Button */}
+                      {/* Trabajo Cotidiano Button. An absence already fixed
+                          this week's points -- none for a justificada, zero
+                          for an injustificada -- so it cannot be graded by
+                          hand and the button is replaced by the badge. */}
+                      {!getAbsence(week) && (
+                        <button
+                          onClick={() => openDailyWorkDialog(week)}
+                          disabled={isReadOnly}
+                          className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium border border-gray-300 ${
+                            isReadOnly
+                              ? "opacity-50 cursor-not-allowed"
+                              : "hover:bg-gray-50"
+                          }`}
+                        >
+                          <BiCalendarEdit
+                            className={`size-4 ${
+                              getDailyWorkGrade(week) !== null
+                                ? "text-green-700"
+                                : "text-amber-600"
+                            }`}
+                          />
+                          {getDailyWorkGrade(week) !== null ? (
+                            <span className="text-green-700">
+                              {`${formatGrade(getDailyWorkGrade(week))}/10`}
+                            </span>
+                          ) : (
+                            <span className="text-black">Calificar semana</span>
+                          )}
+                        </button>
+                      )}
+
+                      {/* An injustificada keeps its zero on screen, read
+                          only: the absence is what sets it. */}
+                      {getAbsence(week)?.kind === "injustificada" && (
+                        <span className="inline-flex items-center gap-1 rounded-md border border-gray-300 px-2 py-1 text-xs font-medium text-gray-700">
+                          <BiCalendarEdit className="size-4 text-red-600" />
+                          {`${formatGrade(getDailyWorkGrade(week) ?? 0)}/10`}
+                        </span>
+                      )}
+
+                      {/* Ausencia */}
                       <button
-                        onClick={() => openDailyWorkDialog(week)}
+                        onClick={() => openAbsenceDialog(week)}
                         disabled={isReadOnly}
-                        className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium border border-gray-300 ${
-                          isReadOnly
-                            ? "opacity-50 cursor-not-allowed"
-                            : "hover:bg-gray-50"
+                        title={getAbsence(week)?.reason ?? undefined}
+                        className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium border ${
+                          isReadOnly ? "opacity-50 cursor-not-allowed" : "hover:bg-gray-50"
+                        } ${
+                          isJustifiedWeek(week)
+                            ? "border-blue-300 bg-blue-50 text-blue-700"
+                            : getAbsence(week)
+                              ? "border-red-300 bg-red-50 text-red-700"
+                              : "border-gray-300 text-gray-700"
                         }`}
                       >
-                        <BiCalendarEdit
-                          className={`size-4 ${
-                            getDailyWorkGrade(week) !== null
-                              ? "text-green-700"
-                              : "text-amber-600"
-                          }`}
-                        />
-                        {getDailyWorkGrade(week) !== null ? (
-                          <span className="text-green-700">
-                            {`${formatGrade(getDailyWorkGrade(week))}/10`}
-                          </span>
-                        ) : (
-                          <span className="text-black">Calificar semana</span>
-                        )}
+                        <UserMinusIcon className="size-4" />
+                        {/* One interpolated string per branch, never a text
+                            node next to an element: see the dialog titles. */}
+                        <span>
+                          {isJustifiedWeek(week)
+                            ? "Ausencia justificada"
+                            : getAbsence(week)
+                              ? "Ausencia injustificada"
+                              : "Ausencia"}
+                        </span>
                       </button>
                     </div>
                     {!isReadOnly && (
@@ -1673,6 +1815,20 @@ export default function CourseDashboard() {
               <dd className="mt-1 text-2xl font-semibold text-blue-900">
                 {calculateDailyWorkPercentage().toFixed(1)}%
               </dd>
+              {/* Says out loud why the division changed, so nobody has to
+                  guess why the percentage looks different. */}
+              {countedWeekCount(enrollment.week_duration, absences) <
+                enrollment.week_duration && (
+                <p className="mt-1 text-xs text-blue-700">
+                  {`Promedio sobre ${countedWeekCount(
+                    enrollment.week_duration,
+                    absences,
+                  )} de ${enrollment.week_duration} semanas (${
+                    enrollment.week_duration -
+                    countedWeekCount(enrollment.week_duration, absences)
+                  } con ausencia justificada)`}
+                </p>
+              )}
             </div>
             <div className="shadow-md rounded-lg p-4">
               <dt className="text-sm font-medium text-amber-700">
@@ -2422,6 +2578,138 @@ export default function CourseDashboard() {
                 >
                   Cancelar
                 </button>
+              </div>
+            </DialogPanel>
+          </div>
+        </div>
+      </Dialog>
+
+      {/* Absence Dialog */}
+      <Dialog
+        open={absenceDialogOpen}
+        onClose={() => setAbsenceDialogOpen(false)}
+        className="relative z-50"
+      >
+        <DialogBackdrop
+          transition
+          className="fixed inset-0 bg-gray-500/75 transition-opacity data-closed:opacity-0 data-enter:duration-300 data-enter:ease-out data-leave:duration-200 data-leave:ease-in"
+        />
+
+        <div className="fixed inset-0 z-50 w-screen overflow-y-auto">
+          <div className="flex min-h-full items-end justify-center p-4 text-center sm:items-center sm:p-0">
+            <DialogPanel
+              transition
+              className="relative w-full transform overflow-hidden rounded-lg bg-white px-4 pt-5 pb-4 text-left shadow-xl transition-all data-closed:translate-y-4 data-closed:opacity-0 data-enter:duration-300 data-enter:ease-out data-leave:duration-200 data-leave:ease-in sm:my-8 sm:w-full sm:max-w-lg sm:p-6 data-closed:sm:translate-y-0 data-closed:sm:scale-95"
+            >
+              <div className="absolute right-0 top-0 pr-4 pt-4">
+                <button
+                  type="button"
+                  className="rounded-md bg-white text-gray-400 hover:text-gray-500"
+                  onClick={() => setAbsenceDialogOpen(false)}
+                >
+                  <XMarkIcon className="h-6 w-6" />
+                </button>
+              </div>
+
+              <DialogTitle
+                as="h3"
+                className="text-base font-semibold text-gray-900"
+              >
+                {/* One interpolated string, not two children: React then
+                    rewrites the text node in place instead of deleting one,
+                    which is what crashed under a translator. */}
+                {`Ausencia - Semana ${selectedAbsenceWeek ?? ""}`}
+              </DialogTitle>
+
+              {/* Toggle */}
+              <div className="mt-4 grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setFormAbsenceKind("justificada")}
+                  className={`rounded-md px-3 py-2 text-sm font-semibold ring-1 ring-inset ${
+                    formAbsenceKind === "justificada"
+                      ? "bg-blue-50 text-blue-700 ring-blue-300"
+                      : "bg-white text-gray-700 ring-gray-300 hover:bg-gray-50"
+                  }`}
+                >
+                  Justificada
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFormAbsenceKind("injustificada")}
+                  className={`rounded-md px-3 py-2 text-sm font-semibold ring-1 ring-inset ${
+                    formAbsenceKind === "injustificada"
+                      ? "bg-red-50 text-red-700 ring-red-300"
+                      : "bg-white text-gray-700 ring-gray-300 hover:bg-gray-50"
+                  }`}
+                >
+                  Injustificada
+                </button>
+              </div>
+
+              {/* Fixed height so the dialog does not resize when the teacher
+                  switches between the two kinds. */}
+              <div className="mt-4 h-56 overflow-y-auto">
+                {formAbsenceKind === "justificada" ? (
+                  <div>
+                    <div className="rounded-md bg-blue-50 p-3 text-sm text-blue-800">
+                      {`Esta semana no se tomará en cuenta para la nota de trabajo cotidiano: el promedio se calculará sobre las demás semanas del curso.`}
+                    </div>
+                    <label
+                      htmlFor="absence-reason"
+                      className="mt-4 block text-sm/6 font-medium text-gray-900"
+                    >
+                      Detalle (opcional)
+                    </label>
+                    <textarea
+                      id="absence-reason"
+                      rows={3}
+                      value={formAbsenceReason}
+                      onChange={(e) => setFormAbsenceReason(e.target.value)}
+                      className="mt-1 block w-full rounded-md bg-white px-3 py-1.5 text-base text-gray-900 outline-1 -outline-offset-1 outline-gray-300 placeholder:text-gray-400 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-gray-900 sm:text-sm/6"
+                      placeholder="Por ejemplo: cita médica, actividad escolar..."
+                    />
+                  </div>
+                ) : (
+                  <div className="flex items-start gap-3 rounded-md bg-amber-50 p-3 text-sm text-amber-800">
+                    <ExclamationTriangleIcon
+                      aria-hidden="true"
+                      className="size-5 shrink-0 text-amber-600"
+                    />
+                    <span>
+                      {`La nota de trabajo cotidiano de esta semana se guardará en 0 y sí contará para el promedio del curso.`}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              <div className="mt-5 sm:mt-4 sm:flex sm:flex-row-reverse">
+                <button
+                  type="button"
+                  disabled={submitting || isReadOnly}
+                  onClick={handleSaveAbsence}
+                  className="inline-flex w-full justify-center rounded-md bg-primary px-3 py-2 text-sm font-semibold text-white shadow-xs hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed sm:ml-3 sm:w-auto"
+                >
+                  {submitting ? "Guardando..." : "Guardar"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAbsenceDialogOpen(false)}
+                  className="mt-3 inline-flex w-full justify-center rounded-md bg-white px-3 py-2 text-sm font-semibold text-gray-900 shadow-xs ring-1 ring-inset ring-gray-300 hover:bg-gray-50 sm:mt-0 sm:w-auto"
+                >
+                  Cancelar
+                </button>
+                {selectedAbsenceWeek !== null &&
+                  getAbsence(selectedAbsenceWeek) && (
+                    <button
+                      type="button"
+                      disabled={submitting || isReadOnly}
+                      onClick={handleRemoveAbsence}
+                      className="mt-3 inline-flex w-full justify-center rounded-md bg-white px-3 py-2 text-sm font-semibold text-red-600 shadow-xs ring-1 ring-inset ring-red-300 hover:bg-red-50 disabled:opacity-50 disabled:cursor-not-allowed sm:mt-0 sm:mr-auto sm:w-auto"
+                    >
+                      Quitar ausencia
+                    </button>
+                  )}
               </div>
             </DialogPanel>
           </div>

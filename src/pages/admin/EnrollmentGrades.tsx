@@ -40,10 +40,13 @@ import CourseProgram, {
 } from "../../components/CourseProgram";
 import { FaExclamation } from "react-icons/fa";
 import {
+  countedWeekCount,
+  dailyWorkPercentage,
   formatGrade,
   isPartialGradeInput,
   parseGradeInput,
   validateGrade,
+  type WeeklyAbsence,
 } from "../../utils/grades";
 
 interface Schedule {
@@ -165,6 +168,7 @@ export default function EnrollmentGrades() {
   const [error, setError] = useState<string | null>(null);
   const [courseData, setCourseData] = useState<CourseData | null>(null);
   const [dailyWork, setDailyWork] = useState<DailyWork | null>(null);
+  const [absences, setAbsences] = useState<WeeklyAbsence[]>([]);
 
   // Drawer states
   const [assignmentDrawerOpen, setAssignmentDrawerOpen] = useState(false);
@@ -243,6 +247,7 @@ export default function EnrollmentGrades() {
       ]);
       setCourseData(courseResponse.data);
       setDailyWork(dailyWorkResponse.data.daily_work);
+      setAbsences(dailyWorkResponse.data.absences ?? []);
     } catch (err: unknown) {
       console.error("Error fetching course data:", err);
       setError("Error al cargar los datos del curso");
@@ -734,35 +739,18 @@ export default function EnrollmentGrades() {
   // Grade calculations
   const calculateDailyWorkPercentage = (): number => {
     if (!dailyWork || !courseData) return 0;
-    const weekDuration = courseData.enrollment.week_duration;
-    let totalPoints = 0;
-
-    // Sum all weekly work points
-    for (let i = 1; i <= weekDuration; i++) {
-      const weekKey = `week${i}_points` as keyof DailyWork;
-      const points = dailyWork[weekKey] as number | null;
-      if (points !== null) {
-        totalPoints += points;
-      }
-    }
-
-    // Add points from every "Asistencia a Recital N" item
-    const asistenciaRecitals = courseData.assignments.filter(
-      (a) => a.is_concert && /^Asistencia a Recital \d+$/.test(a.title),
-    );
-
-    const asistenciaPoints = asistenciaRecitals.reduce(
-      (sum, a) => sum + (a.grade ?? 0),
-      0,
-    );
-    totalPoints += asistenciaPoints;
-
-    // Max possible: all weeks (10 each) + each asistencia recital (10 each)
-    const maxPossible = weekDuration * 10 + asistenciaRecitals.length * 10;
-    if (maxPossible === 0) return 0;
-
-    // 50% of final grade: (points obtained / max possible points) * 50
-    return (totalPoints / maxPossible) * 50;
+    // Same helper as the teacher and student pages: one formula, so the three
+    // of them can never disagree about the same course's average.
+    return dailyWorkPercentage({
+      weekDuration: courseData.enrollment.week_duration,
+      weekPoints: (week) =>
+        (dailyWork[`week${week}_points` as keyof DailyWork] as number | null) ??
+        null,
+      absences,
+      asistenciaGrades: courseData.assignments
+        .filter((a) => a.is_concert && /^Asistencia a Recital \d+$/.test(a.title))
+        .map((a) => a.grade),
+    });
   };
 
   const calculateExamPercentage = (): number => {
@@ -1096,30 +1084,54 @@ export default function EnrollmentGrades() {
                       <h3 className="text-sm font-semibold text-gray-900">
                         Semana {week}
                       </h3>
-                      <button
-                        onClick={() => openDailyWorkDialog(week)}
-                        disabled={isReadOnly}
-                        className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium border border-gray-300 ${
-                          isReadOnly
-                            ? "opacity-50 cursor-not-allowed"
-                            : "hover:bg-gray-50"
-                        }`}
-                      >
-                        <BiCalendarEdit
-                          className={`size-4 ${
-                            getDailyWorkGrade(week) !== null
-                              ? "text-green-700"
-                              : "text-amber-600"
+                      {absences.find((a) => a.week === week) && (
+                        <span
+                          title={
+                            absences.find((a) => a.week === week)?.reason ??
+                            undefined
+                          }
+                          className={`inline-flex items-center rounded-md px-1.5 py-0.5 text-xs font-medium ring-1 ring-inset ${
+                            absences.find((a) => a.week === week)?.kind ===
+                            "justificada"
+                              ? "bg-blue-50 text-blue-700 ring-blue-200"
+                              : "bg-red-50 text-red-700 ring-red-200"
                           }`}
-                        />
-                        {getDailyWorkGrade(week) !== null ? (
-                          <span className="text-green-700">
-                            {`${formatGrade(getDailyWorkGrade(week))}/10`}
-                          </span>
-                        ) : (
-                          <span className="text-black">Calificar semana</span>
-                        )}
-                      </button>
+                        >
+                          {absences.find((a) => a.week === week)?.kind ===
+                          "justificada"
+                            ? "Ausencia justificada"
+                            : "Ausencia injustificada"}
+                        </span>
+                      )}
+                      {/* An absence already fixed this week's points and the
+                          API refuses a grade for it, so the button would only
+                          ever fail. */}
+                      {!absences.find((a) => a.week === week) && (
+                        <button
+                          onClick={() => openDailyWorkDialog(week)}
+                          disabled={isReadOnly}
+                          className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium border border-gray-300 ${
+                            isReadOnly
+                              ? "opacity-50 cursor-not-allowed"
+                              : "hover:bg-gray-50"
+                          }`}
+                        >
+                          <BiCalendarEdit
+                            className={`size-4 ${
+                              getDailyWorkGrade(week) !== null
+                                ? "text-green-700"
+                                : "text-amber-600"
+                            }`}
+                          />
+                          {getDailyWorkGrade(week) !== null ? (
+                            <span className="text-green-700">
+                              {`${formatGrade(getDailyWorkGrade(week))}/10`}
+                            </span>
+                          ) : (
+                            <span className="text-black">Calificar semana</span>
+                          )}
+                        </button>
+                      )}
                     </div>
                     <div className="flex w-full gap-2 sm:w-auto sm:shrink-0">
                       <button
@@ -1510,6 +1522,20 @@ export default function EnrollmentGrades() {
               <dd className="mt-1 text-2xl font-semibold text-blue-900">
                 {calculateDailyWorkPercentage().toFixed(1)}%
               </dd>
+              {/* Says out loud why the division changed, so nobody has to
+                  guess why the percentage looks different. */}
+              {countedWeekCount(enrollment.week_duration, absences) <
+                enrollment.week_duration && (
+                <p className="mt-1 text-xs text-blue-700">
+                  {`Promedio sobre ${countedWeekCount(
+                    enrollment.week_duration,
+                    absences,
+                  )} de ${enrollment.week_duration} semanas (${
+                    enrollment.week_duration -
+                    countedWeekCount(enrollment.week_duration, absences)
+                  } con ausencia justificada)`}
+                </p>
+              )}
             </div>
             <div className="shadow-md rounded-lg p-4">
               <dt className="text-sm font-medium text-amber-700">
