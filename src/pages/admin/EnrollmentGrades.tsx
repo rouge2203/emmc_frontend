@@ -48,6 +48,7 @@ import {
   validateGrade,
   type WeeklyAbsence,
 } from "../../utils/grades";
+import { WeekMarkBadge } from "../../components/WeekMarkBadge";
 
 interface Schedule {
   id: number;
@@ -176,6 +177,8 @@ export default function EnrollmentGrades() {
   const [gradeDialogOpen, setGradeDialogOpen] = useState(false);
   const [finalizeDialogOpen, setFinalizeDialogOpen] = useState(false);
   const [dailyWorkDialogOpen, setDailyWorkDialogOpen] = useState(false);
+  // Confirmation for the X on a week that already has a grade.
+  const [clearGradeDialogOpen, setClearGradeDialogOpen] = useState(false);
   const [selectedDailyWorkWeek, setSelectedDailyWorkWeek] = useState<
     number | null
   >(null);
@@ -574,6 +577,44 @@ export default function EnrollmentGrades() {
     );
     setFormDailyWorkError(null);
     setDailyWorkDialogOpen(true);
+  };
+
+  const openClearGradeDialog = (week: number) => {
+    if (isReadOnly) return;
+    setSelectedDailyWorkWeek(week);
+    setClearGradeDialogOpen(true);
+  };
+
+  /**
+   * Takes a graded week back to "sin calificar". The API treats a null as
+   * "clear this week", the same value the dialog sends for an emptied field,
+   * so this needs no endpoint of its own.
+   */
+  const handleClearWeekGrade = async () => {
+    if (selectedDailyWorkWeek === null || isReadOnly) return;
+    setSubmitting(true);
+
+    try {
+      const weekKey = `week${selectedDailyWorkWeek}_points`;
+      const response = await axiosPrivate.put(
+        `courses/daily-work/${enrollmentId}`,
+        { [weekKey]: null },
+      );
+      setDailyWork(response.data.daily_work);
+      setClearGradeDialogOpen(false);
+      setNotificationMessage(
+        `Se quitó la nota de la semana ${selectedDailyWorkWeek}`,
+      );
+      setShowSuccessNotification(true);
+      setTimeout(() => setShowSuccessNotification(false), 5000);
+    } catch (err) {
+      console.error("Error clearing week grade:", err);
+      setNotificationMessage("Error al quitar la nota");
+      setShowErrorNotification(true);
+      setTimeout(() => setShowErrorNotification(false), 5000);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const handleSaveDailyWork = async () => {
@@ -1085,53 +1126,73 @@ export default function EnrollmentGrades() {
                         Semana {week}
                       </h3>
                       {absences.find((a) => a.week === week) && (
-                        <span
-                          title={
+                        <WeekMarkBadge
+                          kind={absences.find((a) => a.week === week)!.kind}
+                          reason={
                             absences.find((a) => a.week === week)?.reason ??
-                            undefined
+                            null
                           }
-                          className={`inline-flex items-center rounded-md px-1.5 py-0.5 text-xs font-medium ring-1 ring-inset ${
-                            absences.find((a) => a.week === week)?.kind ===
-                            "justificada"
-                              ? "bg-blue-50 text-blue-700 ring-blue-200"
-                              : "bg-red-50 text-red-700 ring-red-200"
-                          }`}
-                        >
-                          {absences.find((a) => a.week === week)?.kind ===
-                          "justificada"
-                            ? "Ausencia justificada"
-                            : "Ausencia injustificada"}
-                        </span>
+                        />
                       )}
                       {/* An absence already fixed this week's points and the
                           API refuses a grade for it, so the button would only
                           ever fail. */}
-                      {!absences.find((a) => a.week === week) && (
-                        <button
-                          onClick={() => openDailyWorkDialog(week)}
-                          disabled={isReadOnly}
-                          className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium border border-gray-300 ${
-                            isReadOnly
-                              ? "opacity-50 cursor-not-allowed"
-                              : "hover:bg-gray-50"
-                          }`}
-                        >
-                          <BiCalendarEdit
-                            className={`size-4 ${
-                              getDailyWorkGrade(week) !== null
-                                ? "text-green-700"
-                                : "text-amber-600"
+                      {!absences.find((a) => a.week === week) &&
+                        (getDailyWorkGrade(week) !== null ? (
+                          /* Already graded: the grade reopens the dialog and
+                             the X beside it takes the week back to "sin
+                             calificar". Sibling buttons, not nested ones --
+                             a button inside a button never gets its click. */
+                          <span
+                            className={`inline-flex items-stretch overflow-hidden rounded-md border border-gray-300 text-xs font-medium ${
+                              isReadOnly ? "opacity-50" : ""
                             }`}
-                          />
-                          {getDailyWorkGrade(week) !== null ? (
-                            <span className="text-green-700">
-                              {`${formatGrade(getDailyWorkGrade(week))}/10`}
-                            </span>
-                          ) : (
+                          >
+                            <button
+                              onClick={() => openDailyWorkDialog(week)}
+                              disabled={isReadOnly}
+                              className={`inline-flex items-center gap-1 px-2 py-1 ${
+                                isReadOnly
+                                  ? "cursor-not-allowed"
+                                  : "hover:bg-gray-50"
+                              }`}
+                            >
+                              <BiCalendarEdit className="size-4 text-green-700" />
+                              <span className="text-green-700">
+                                {`${formatGrade(getDailyWorkGrade(week))}/10`}
+                              </span>
+                            </button>
+                            <button
+                              onClick={() => openClearGradeDialog(week)}
+                              disabled={isReadOnly}
+                              aria-label={`Quitar la nota de la semana ${week}`}
+                              title={`Quitar la nota de la semana ${week}`}
+                              className={`inline-flex items-center border-l border-gray-300 px-1.5 text-gray-500 ${
+                                isReadOnly
+                                  ? "cursor-not-allowed"
+                                  : "hover:bg-gray-50 hover:text-gray-700"
+                              }`}
+                            >
+                              <XMarkIcon
+                                aria-hidden="true"
+                                className="size-3.5"
+                              />
+                            </button>
+                          </span>
+                        ) : (
+                          <button
+                            onClick={() => openDailyWorkDialog(week)}
+                            disabled={isReadOnly}
+                            className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium border border-gray-300 ${
+                              isReadOnly
+                                ? "opacity-50 cursor-not-allowed"
+                                : "hover:bg-gray-50"
+                            }`}
+                          >
+                            <BiCalendarEdit className="size-4 text-amber-600" />
                             <span className="text-black">Calificar semana</span>
-                          )}
-                        </button>
-                      )}
+                          </button>
+                        ))}
                     </div>
                     <div className="flex w-full gap-2 sm:w-auto sm:shrink-0">
                       <button
@@ -1533,7 +1594,7 @@ export default function EnrollmentGrades() {
                   )} de ${enrollment.week_duration} semanas (${
                     enrollment.week_duration -
                     countedWeekCount(enrollment.week_duration, absences)
-                  } con ausencia justificada)`}
+                  } sin calificar)`}
                 </p>
               )}
             </div>
@@ -1643,12 +1704,25 @@ export default function EnrollmentGrades() {
                         type="text"
                         inputMode="decimal"
                         autoComplete="off"
+                        /* Headless UI decides initial focus, so
+                           `data-autofocus` is how it is told to pick this
+                           field; an existing grade starts selected so typing
+                           replaces it. */
+                        autoFocus
+                        data-autofocus
+                        onFocus={(e) => e.target.select()}
                         value={formGrade}
                         onChange={(e) => {
                           const next = e.target.value.replace(".", ",");
                           if (!isPartialGradeInput(next)) return;
                           setFormGrade(next);
                           setFormGradeError(null);
+                        }}
+                        /* Enter saves, as on the teacher's page. Only on the
+                           points field -- the Comentario textarea below needs
+                           Enter for line breaks. */
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") handleSaveGrade();
                         }}
                         aria-invalid={formGradeError ? true : undefined}
                         className={`mt-1 block w-full rounded-md px-3 py-1.5 text-sm outline-1 -outline-offset-1 focus-visible:outline-2 focus-visible:-outline-offset-2 ${
@@ -1975,6 +2049,59 @@ export default function EnrollmentGrades() {
         </div>
       </Dialog>
 
+      {/* Clear week grade confirmation. Reached from the X on a week that
+          already has a grade. */}
+      <Dialog
+        open={clearGradeDialogOpen}
+        onClose={() => setClearGradeDialogOpen(false)}
+        className="relative z-50"
+      >
+        <DialogBackdrop
+          transition
+          className="fixed inset-0 bg-gray-500/75 transition-opacity data-closed:opacity-0 data-enter:duration-300 data-enter:ease-out data-leave:duration-200 data-leave:ease-in"
+        />
+
+        <div className="fixed inset-0 z-50 w-screen overflow-y-auto">
+          <div className="flex min-h-full items-end justify-center p-4 text-center sm:items-center sm:p-0">
+            <DialogPanel
+              transition
+              className="relative w-full transform overflow-hidden rounded-lg bg-white px-4 pt-5 pb-4 text-left shadow-xl transition-all data-closed:translate-y-4 data-closed:opacity-0 data-enter:duration-300 data-enter:ease-out data-leave:duration-200 data-leave:ease-in sm:my-8 sm:w-full sm:max-w-lg sm:p-6 data-closed:sm:translate-y-0 data-closed:sm:scale-95"
+            >
+              <DialogTitle
+                as="h3"
+                className="text-base font-semibold text-gray-900"
+              >
+                {`Quitar nota - Semana ${selectedDailyWorkWeek ?? ""}`}
+              </DialogTitle>
+
+              <div className="mt-4 rounded-md bg-gray-50 p-3 text-sm text-gray-700">
+                {`La semana ${
+                  selectedDailyWorkWeek ?? ""
+                } quedará sin calificar. Seguirá contando para el promedio de trabajo cotidiano, así que hasta que le pongas una nota contará como cero.`}
+              </div>
+
+              <div className="mt-5 sm:mt-4 sm:flex sm:flex-row-reverse">
+                <button
+                  type="button"
+                  disabled={submitting || isReadOnly}
+                  onClick={handleClearWeekGrade}
+                  className="inline-flex w-full justify-center rounded-md bg-red-600 px-3 py-2 text-sm font-semibold text-white shadow-xs hover:bg-red-500 disabled:opacity-50 disabled:cursor-not-allowed sm:ml-3 sm:w-auto"
+                >
+                  {submitting ? "Quitando..." : "Quitar nota"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setClearGradeDialogOpen(false)}
+                  className="mt-3 inline-flex w-full justify-center rounded-md bg-white px-3 py-2 text-sm font-semibold text-gray-900 shadow-xs ring-1 ring-inset ring-gray-300 hover:bg-gray-50 sm:mt-0 sm:w-auto"
+                >
+                  Cancelar
+                </button>
+              </div>
+            </DialogPanel>
+          </div>
+        </div>
+      </Dialog>
+
       {/* Daily Work Dialog */}
       <Dialog
         open={dailyWorkDialogOpen}
@@ -2017,12 +2144,22 @@ export default function EnrollmentGrades() {
                       type="text"
                       inputMode="decimal"
                       autoComplete="off"
+                      /* Headless UI decides initial focus, so
+                         `data-autofocus` is how it is told to pick this
+                         field; an existing grade starts selected so typing
+                         replaces it. */
+                      autoFocus
+                      data-autofocus
+                      onFocus={(e) => e.target.select()}
                       value={formDailyWorkGrade}
                       onChange={(e) => {
                         const next = e.target.value.replace(".", ",");
                         if (!isPartialGradeInput(next)) return;
                         setFormDailyWorkGrade(next);
                         setFormDailyWorkError(null);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") handleSaveDailyWork();
                       }}
                       aria-invalid={formDailyWorkError ? true : undefined}
                       className={`mt-1 block w-full rounded-md px-3 py-1.5 text-sm outline-1 -outline-offset-1 focus-visible:outline-2 focus-visible:-outline-offset-2 ${

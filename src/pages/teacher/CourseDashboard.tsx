@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from "react";
+import type { ComponentType, SVGProps } from "react";
 import { createPortal } from "react-dom";
 import { useParams, useNavigate, Link } from "react-router-dom";
 import {
@@ -26,6 +27,7 @@ import {
   ClipboardDocumentCheckIcon,
   InformationCircleIcon,
   DocumentTextIcon,
+  NoSymbolIcon,
   UserMinusIcon,
 } from "@heroicons/react/24/outline";
 import { XMarkIcon as XMarkIconSolid } from "@heroicons/react/20/solid";
@@ -42,16 +44,22 @@ import CourseProgram, {
 } from "../../components/CourseProgram";
 import { FaExclamation } from "react-icons/fa";
 import {
+  ABSENCE_KIND_LABELS,
   countedWeekCount,
   dailyWorkPercentage,
   formatGrade,
   isPartialGradeInput,
-  justifiedWeeks,
+  isUncountedKind,
   parseGradeInput,
+  uncountedWeeks,
   validateGrade,
   type AbsenceKind,
   type WeeklyAbsence,
 } from "../../utils/grades";
+import {
+  WEEK_MARK_BUTTON_CLASSES,
+  WEEK_MARK_ICONS,
+} from "../../components/weekMarks";
 
 interface Schedule {
   id: number;
@@ -193,6 +201,17 @@ export default function CourseDashboard() {
   const [formAbsenceKind, setFormAbsenceKind] =
     useState<AbsenceKind>("justificada");
   const [formAbsenceReason, setFormAbsenceReason] = useState("");
+  // Which of the three week buttons opened the dialog. "ausencia" shows the
+  // justificada/injustificada toggle; the other two are a single fixed kind,
+  // so the dialog just confirms and takes a note.
+  const [absenceDialogMode, setAbsenceDialogMode] = useState<
+    "ausencia" | "feriado" | "no_califica"
+  >("ausencia");
+  // Clearing a week is its own confirmation, reached from the X on a mark
+  // that is already set.
+  const [clearMarkDialogOpen, setClearMarkDialogOpen] = useState(false);
+  // Same idea for the week's own grade, from the X on a graded week.
+  const [clearGradeDialogOpen, setClearGradeDialogOpen] = useState(false);
   const [selectedDailyWorkWeek, setSelectedDailyWorkWeek] = useState<
     number | null
   >(null);
@@ -502,6 +521,42 @@ export default function CourseDashboard() {
     setDailyWorkDialogOpen(true);
   };
 
+  const openClearGradeDialog = (week: number) => {
+    if (isReadOnly) return;
+    setSelectedDailyWorkWeek(week);
+    setClearGradeDialogOpen(true);
+  };
+
+  /**
+   * Takes a graded week back to "sin calificar". The API treats a null as
+   * "clear this week", the same value the dialog sends for an emptied field,
+   * so this needs no endpoint of its own.
+   */
+  const handleClearWeekGrade = async () => {
+    if (selectedDailyWorkWeek === null || isReadOnly) return;
+    setSubmitting(true);
+
+    try {
+      const weekKey = `week${selectedDailyWorkWeek}_points`;
+      const response = await axiosPrivate.put(
+        `courses/daily-work/${enrollmentId}`,
+        { [weekKey]: null },
+      );
+      setDailyWork(response.data.daily_work);
+      setClearGradeDialogOpen(false);
+      setNotificationMessage(
+        `Se quitó la nota de la semana ${selectedDailyWorkWeek}`,
+      );
+      showSuccessToast();
+    } catch (err: unknown) {
+      console.error("Error clearing week grade:", err);
+      setNotificationMessage(apiErrorMessage(err, "Error al quitar la nota"));
+      showErrorToast();
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const handleSaveDailyWork = async () => {
     if (selectedDailyWorkWeek === null || isReadOnly) return;
 
@@ -605,13 +660,119 @@ export default function CourseDashboard() {
   const isJustifiedWeek = (week: number): boolean =>
     getAbsence(week)?.kind === "justificada";
 
+  /** The week's mark, but only when it is one of the two absence kinds. */
+  const getAbsenceOnly = (week: number): WeeklyAbsence | undefined => {
+    const mark = getAbsence(week);
+    if (!mark) return undefined;
+    return mark.kind === "justificada" || mark.kind === "injustificada"
+      ? mark
+      : undefined;
+  };
+
   const openAbsenceDialog = (week: number) => {
     if (isReadOnly) return;
-    const existing = getAbsence(week);
+    const existing = getAbsenceOnly(week);
     setSelectedAbsenceWeek(week);
+    setAbsenceDialogMode("ausencia");
     setFormAbsenceKind(existing?.kind ?? "justificada");
     setFormAbsenceReason(existing?.reason ?? "");
     setAbsenceDialogOpen(true);
+  };
+
+  /**
+   * Feriado and No califica. Each is a single kind, so the dialog only
+   * confirms and collects the note; the week's existing note is reused when it
+   * is already marked that way, and dropped when some other mark is being
+   * replaced.
+   */
+  const openWeekMarkDialog = (week: number, kind: AbsenceKind) => {
+    if (isReadOnly) return;
+    const existing = getAbsence(week);
+    setSelectedAbsenceWeek(week);
+    setAbsenceDialogMode(kind === "feriado" ? "feriado" : "no_califica");
+    setFormAbsenceKind(kind);
+    setFormAbsenceReason(existing?.kind === kind ? (existing.reason ?? "") : "");
+    setAbsenceDialogOpen(true);
+  };
+
+  const openClearMarkDialog = (week: number) => {
+    if (isReadOnly) return;
+    setSelectedAbsenceWeek(week);
+    setClearMarkDialogOpen(true);
+  };
+
+  /**
+   * One of the three mark buttons on a week.
+   *
+   * Unset, it is a plain button that opens its dialog. Set, it becomes a
+   * joined pair: the label still reopens the dialog, and an X beside it clears
+   * the week. The X is a sibling button rather than one nested inside the
+   * other -- nested buttons are invalid HTML and the inner one never receives
+   * its click.
+   */
+  const renderWeekMarkButton = (
+    week: number,
+    opts: {
+      activeKind: AbsenceKind | undefined;
+      label: string;
+      fallbackIcon: ComponentType<SVGProps<SVGSVGElement>>;
+      onOpen: () => void;
+    },
+  ) => {
+    const { activeKind, label, fallbackIcon, onOpen } = opts;
+    const Icon = activeKind ? WEEK_MARK_ICONS[activeKind] : fallbackIcon;
+    const mark = activeKind ? getAbsence(week) : undefined;
+    const tone = activeKind
+      ? WEEK_MARK_BUTTON_CLASSES[activeKind]
+      : "border-gray-300 text-gray-700";
+
+    if (!activeKind) {
+      return (
+        <button
+          onClick={onOpen}
+          disabled={isReadOnly}
+          className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium ${tone} ${
+            isReadOnly ? "opacity-50 cursor-not-allowed" : "hover:bg-gray-50"
+          }`}
+        >
+          <Icon aria-hidden="true" className="size-4" />
+          {/* One interpolated string, never a text node next to an element:
+              see the dialog titles. */}
+          <span>{`${label}`}</span>
+        </button>
+      );
+    }
+
+    return (
+      <span
+        className={`inline-flex items-stretch overflow-hidden rounded-md border text-xs font-medium ${tone} ${
+          isReadOnly ? "opacity-50" : ""
+        }`}
+      >
+        <button
+          onClick={onOpen}
+          disabled={isReadOnly}
+          title={mark?.reason ?? undefined}
+          className={`inline-flex items-center gap-1 px-2 py-1 ${
+            isReadOnly ? "cursor-not-allowed" : "hover:bg-white/60"
+          }`}
+        >
+          <Icon aria-hidden="true" className="size-4" />
+          <span>{`${label}`}</span>
+        </button>
+        <button
+          onClick={() => openClearMarkDialog(week)}
+          disabled={isReadOnly}
+          aria-label={`Quitar la marca de la semana ${week}`}
+          title={`Quitar la marca de la semana ${week}`}
+          className={`inline-flex items-center border-l border-current/30 px-1.5 ${
+            isReadOnly ? "cursor-not-allowed" : "hover:bg-white/60"
+          }`}
+        >
+          <XMarkIcon aria-hidden="true" className="size-3.5" />
+        </button>
+      </span>
+    );
   };
 
   const handleSaveAbsence = async () => {
@@ -624,18 +785,18 @@ export default function CourseDashboard() {
         {
           week: selectedAbsenceWeek,
           kind: formAbsenceKind,
-          reason: formAbsenceKind === "justificada" ? formAbsenceReason : null,
+          reason: isUncountedKind(formAbsenceKind) ? formAbsenceReason : null,
         },
       );
       setAbsences(response.data.absences ?? []);
 
-      // The API clears the week for a justificada and writes 0 for an
-      // injustificada; mirror that here instead of refetching.
+      // The API leaves the week ungraded for every kind but an injustificada,
+      // which it writes 0 into; mirror that here instead of refetching.
       const weekKey = `week${selectedAbsenceWeek}_points`;
       if (dailyWork) {
         setDailyWork({
           ...dailyWork,
-          [weekKey]: formAbsenceKind === "justificada" ? null : 0,
+          [weekKey]: isUncountedKind(formAbsenceKind) ? null : 0,
         });
       }
 
@@ -644,9 +805,9 @@ export default function CourseDashboard() {
       // still mounted for its leave animation and blanking it would delete text
       // nodes a translator may have reparented.
       setNotificationMessage(
-        formAbsenceKind === "justificada"
-          ? `Semana ${selectedAbsenceWeek} marcada como ausencia justificada`
-          : `Semana ${selectedAbsenceWeek} marcada como ausencia injustificada`,
+        `Semana ${selectedAbsenceWeek} marcada como ${ABSENCE_KIND_LABELS[
+          formAbsenceKind
+        ].toLowerCase()}`,
       );
       showSuccessToast();
     } catch (err: unknown) {
@@ -660,7 +821,11 @@ export default function CourseDashboard() {
     }
   };
 
-  const handleRemoveAbsence = async () => {
+  /**
+   * Clears whatever mark the week has, from either the X on the button or the
+   * "Quitar marca" button inside the edit dialog, so both close here.
+   */
+  const handleClearWeekMark = async () => {
     if (selectedAbsenceWeek === null || isReadOnly) return;
     setSubmitting(true);
 
@@ -677,14 +842,15 @@ export default function CourseDashboard() {
       }
 
       setAbsenceDialogOpen(false);
+      setClearMarkDialogOpen(false);
       setNotificationMessage(
-        `Se quitó la ausencia de la semana ${selectedAbsenceWeek}`,
+        `Se quitó la marca de la semana ${selectedAbsenceWeek}`,
       );
       showSuccessToast();
     } catch (err: unknown) {
       console.error("Error removing absence:", err);
       setNotificationMessage(
-        apiErrorMessage(err, "Error al quitar la ausencia"),
+        apiErrorMessage(err, "Error al quitar la marca"),
       );
       showErrorToast();
     } finally {
@@ -1015,11 +1181,11 @@ export default function CourseDashboard() {
     const missing: string[] = [];
 
     const weekCount = Math.min(courseData.enrollment.week_duration, 22);
-    const justified = justifiedWeeks(absences);
+    const uncounted = uncountedWeeks(absences);
     for (let i = 1; i <= weekCount; i++) {
-      // A justified absence left this week out of the average, so there is
-      // nothing to grade. Mirrors `missing_grade_items` in the API.
-      if (justified.has(i)) continue;
+      // A justificada, a feriado or a no califica left this week out of the
+      // average, so there is nothing to grade. Mirrors `missing_grade_items`.
+      if (uncounted.has(i)) continue;
       if (getDailyWorkGrade(i) === null) {
         missing.push(`Trabajo cotidiano \u2014 Semana ${i}`);
       }
@@ -1343,32 +1509,62 @@ export default function CourseDashboard() {
                           this week's points -- none for a justificada, zero
                           for an injustificada -- so it cannot be graded by
                           hand and the button is replaced by the badge. */}
-                      {!getAbsence(week) && (
-                        <button
-                          onClick={() => openDailyWorkDialog(week)}
-                          disabled={isReadOnly}
-                          className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium border border-gray-300 ${
-                            isReadOnly
-                              ? "opacity-50 cursor-not-allowed"
-                              : "hover:bg-gray-50"
-                          }`}
-                        >
-                          <BiCalendarEdit
-                            className={`size-4 ${
-                              getDailyWorkGrade(week) !== null
-                                ? "text-green-700"
-                                : "text-amber-600"
+                      {!getAbsence(week) &&
+                        (getDailyWorkGrade(week) !== null ? (
+                          /* Already graded: the grade reopens the dialog and
+                             the X beside it takes the week back to "sin
+                             calificar". Sibling buttons, not nested ones --
+                             a button inside a button never gets its click. */
+                          <span
+                            className={`inline-flex items-stretch overflow-hidden rounded-md border border-gray-300 text-xs font-medium ${
+                              isReadOnly ? "opacity-50" : ""
                             }`}
-                          />
-                          {getDailyWorkGrade(week) !== null ? (
-                            <span className="text-green-700">
-                              {`${formatGrade(getDailyWorkGrade(week))}/10`}
-                            </span>
-                          ) : (
+                          >
+                            <button
+                              onClick={() => openDailyWorkDialog(week)}
+                              disabled={isReadOnly}
+                              className={`inline-flex items-center gap-1 px-2 py-1 ${
+                                isReadOnly
+                                  ? "cursor-not-allowed"
+                                  : "hover:bg-gray-50"
+                              }`}
+                            >
+                              <BiCalendarEdit className="size-4 text-green-700" />
+                              <span className="text-green-700">
+                                {`${formatGrade(getDailyWorkGrade(week))}/10`}
+                              </span>
+                            </button>
+                            <button
+                              onClick={() => openClearGradeDialog(week)}
+                              disabled={isReadOnly}
+                              aria-label={`Quitar la nota de la semana ${week}`}
+                              title={`Quitar la nota de la semana ${week}`}
+                              className={`inline-flex items-center border-l border-gray-300 px-1.5 text-gray-500 ${
+                                isReadOnly
+                                  ? "cursor-not-allowed"
+                                  : "hover:bg-gray-50 hover:text-gray-700"
+                              }`}
+                            >
+                              <XMarkIcon
+                                aria-hidden="true"
+                                className="size-3.5"
+                              />
+                            </button>
+                          </span>
+                        ) : (
+                          <button
+                            onClick={() => openDailyWorkDialog(week)}
+                            disabled={isReadOnly}
+                            className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium border border-gray-300 ${
+                              isReadOnly
+                                ? "opacity-50 cursor-not-allowed"
+                                : "hover:bg-gray-50"
+                            }`}
+                          >
+                            <BiCalendarEdit className="size-4 text-amber-600" />
                             <span className="text-black">Calificar semana</span>
-                          )}
-                        </button>
-                      )}
+                          </button>
+                        ))}
 
                       {/* An injustificada keeps its zero on screen, read
                           only: the absence is what sets it. */}
@@ -1379,32 +1575,39 @@ export default function CourseDashboard() {
                         </span>
                       )}
 
-                      {/* Ausencia */}
-                      <button
-                        onClick={() => openAbsenceDialog(week)}
-                        disabled={isReadOnly}
-                        title={getAbsence(week)?.reason ?? undefined}
-                        className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium border ${
-                          isReadOnly ? "opacity-50 cursor-not-allowed" : "hover:bg-gray-50"
-                        } ${
-                          isJustifiedWeek(week)
-                            ? "border-blue-300 bg-blue-50 text-blue-700"
-                            : getAbsence(week)
-                              ? "border-red-300 bg-red-50 text-red-700"
-                              : "border-gray-300 text-gray-700"
-                        }`}
-                      >
-                        <UserMinusIcon className="size-4" />
-                        {/* One interpolated string per branch, never a text
-                            node next to an element: see the dialog titles. */}
-                        <span>
-                          {isJustifiedWeek(week)
-                            ? "Ausencia justificada"
-                            : getAbsence(week)
-                              ? "Ausencia injustificada"
-                              : "Ausencia"}
-                        </span>
-                      </button>
+                      {/* Ausencia. Only lights up for the two absence kinds --
+                          a feriado or a no califica belongs to its own button
+                          below, and must not read as an absence here. */}
+                      {renderWeekMarkButton(week, {
+                        activeKind: getAbsenceOnly(week)?.kind,
+                        label: isJustifiedWeek(week)
+                          ? "Ausencia justificada"
+                          : getAbsenceOnly(week)
+                            ? "Ausencia injustificada"
+                            : "Ausencia",
+                        fallbackIcon: UserMinusIcon,
+                        onOpen: () => openAbsenceDialog(week),
+                      })}
+
+                      {renderWeekMarkButton(week, {
+                        activeKind:
+                          getAbsence(week)?.kind === "feriado"
+                            ? "feriado"
+                            : undefined,
+                        label: ABSENCE_KIND_LABELS.feriado,
+                        fallbackIcon: CalendarDaysIcon,
+                        onOpen: () => openWeekMarkDialog(week, "feriado"),
+                      })}
+
+                      {renderWeekMarkButton(week, {
+                        activeKind:
+                          getAbsence(week)?.kind === "no_califica"
+                            ? "no_califica"
+                            : undefined,
+                        label: ABSENCE_KIND_LABELS.no_califica,
+                        fallbackIcon: NoSymbolIcon,
+                        onOpen: () => openWeekMarkDialog(week, "no_califica"),
+                      })}
                     </div>
                     {!isReadOnly && (
                       <div className="flex w-full gap-2 sm:w-auto sm:shrink-0">
@@ -1826,7 +2029,7 @@ export default function CourseDashboard() {
                   )} de ${enrollment.week_duration} semanas (${
                     enrollment.week_duration -
                     countedWeekCount(enrollment.week_duration, absences)
-                  } con ausencia justificada)`}
+                  } sin calificar)`}
                 </p>
               )}
             </div>
@@ -1948,6 +2151,14 @@ export default function CourseDashboard() {
                         type="text"
                         inputMode="decimal"
                         autoComplete="off"
+                        /* Same as the trabajo cotidiano dialog: Headless UI
+                           decides initial focus, and `data-autofocus` is how
+                           it is told to pick this field, so a grade can be
+                           typed and saved with Enter alone. An existing grade
+                           starts selected, so typing replaces it. */
+                        autoFocus
+                        data-autofocus
+                        onFocus={(e) => e.target.select()}
                         value={formGrade}
                         onChange={(e) => {
                           const next = e.target.value.replace(".", ",");
@@ -2536,6 +2747,16 @@ export default function CourseDashboard() {
                       type="text"
                       inputMode="decimal"
                       autoComplete="off"
+                      /* Headless UI decides where focus lands when the panel
+                         opens; `data-autofocus` is how it is told to pick
+                         this field, so the teacher can type the grade and
+                         press Enter without reaching for the mouse.
+                         `autoFocus` alone would be overridden. */
+                      autoFocus
+                      data-autofocus
+                      /* Re-grading a week starts with the old value selected,
+                         so typing replaces it instead of appending to it. */
+                      onFocus={(e) => e.target.select()}
                       value={formDailyWorkGrade}
                       onChange={(e) => {
                         const next = e.target.value.replace(".", ",");
@@ -2618,39 +2839,47 @@ export default function CourseDashboard() {
                 {/* One interpolated string, not two children: React then
                     rewrites the text node in place instead of deleting one,
                     which is what crashed under a translator. */}
-                {`Ausencia - Semana ${selectedAbsenceWeek ?? ""}`}
+                {`${
+                  absenceDialogMode === "ausencia"
+                    ? "Ausencia"
+                    : ABSENCE_KIND_LABELS[absenceDialogMode]
+                } - Semana ${selectedAbsenceWeek ?? ""}`}
               </DialogTitle>
 
-              {/* Toggle */}
-              <div className="mt-4 grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setFormAbsenceKind("justificada")}
-                  className={`rounded-md px-3 py-2 text-sm font-semibold ring-1 ring-inset ${
-                    formAbsenceKind === "justificada"
-                      ? "bg-blue-50 text-blue-700 ring-blue-300"
-                      : "bg-white text-gray-700 ring-gray-300 hover:bg-gray-50"
-                  }`}
-                >
-                  Justificada
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setFormAbsenceKind("injustificada")}
-                  className={`rounded-md px-3 py-2 text-sm font-semibold ring-1 ring-inset ${
-                    formAbsenceKind === "injustificada"
-                      ? "bg-red-50 text-red-700 ring-red-300"
-                      : "bg-white text-gray-700 ring-gray-300 hover:bg-gray-50"
-                  }`}
-                >
-                  Injustificada
-                </button>
-              </div>
+              {/* Toggle. Only the Ausencia button has two kinds to choose
+                  between; Feriado and No califica each are a single kind, so
+                  their dialog just confirms. */}
+              {absenceDialogMode === "ausencia" && (
+                <div className="mt-4 grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setFormAbsenceKind("justificada")}
+                    className={`rounded-md px-3 py-2 text-sm font-semibold ring-1 ring-inset ${
+                      formAbsenceKind === "justificada"
+                        ? "bg-blue-50 text-blue-700 ring-blue-300"
+                        : "bg-white text-gray-700 ring-gray-300 hover:bg-gray-50"
+                    }`}
+                  >
+                    Justificada
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFormAbsenceKind("injustificada")}
+                    className={`rounded-md px-3 py-2 text-sm font-semibold ring-1 ring-inset ${
+                      formAbsenceKind === "injustificada"
+                        ? "bg-red-50 text-red-700 ring-red-300"
+                        : "bg-white text-gray-700 ring-gray-300 hover:bg-gray-50"
+                    }`}
+                  >
+                    Injustificada
+                  </button>
+                </div>
+              )}
 
               {/* Fixed height so the dialog does not resize when the teacher
                   switches between the two kinds. */}
               <div className="mt-4 h-56 overflow-y-auto">
-                {formAbsenceKind === "justificada" ? (
+                {isUncountedKind(formAbsenceKind) ? (
                   <div>
                     <div className="rounded-md bg-blue-50 p-3 text-sm text-blue-800">
                       {`Esta semana no se tomará en cuenta para la nota de trabajo cotidiano: el promedio se calculará sobre las demás semanas del curso.`}
@@ -2667,7 +2896,13 @@ export default function CourseDashboard() {
                       value={formAbsenceReason}
                       onChange={(e) => setFormAbsenceReason(e.target.value)}
                       className="mt-1 block w-full rounded-md bg-white px-3 py-1.5 text-base text-gray-900 outline-1 -outline-offset-1 outline-gray-300 placeholder:text-gray-400 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-gray-900 sm:text-sm/6"
-                      placeholder="Por ejemplo: cita médica, actividad escolar..."
+                      placeholder={
+                        absenceDialogMode === "feriado"
+                          ? "Por ejemplo: Semana Santa, día feriado..."
+                          : absenceDialogMode === "no_califica"
+                            ? "Por ejemplo: semana de ensayo, sin contenido evaluable..."
+                            : "Por ejemplo: cita médica, actividad escolar..."
+                      }
                     />
                   </div>
                 ) : (
@@ -2704,12 +2939,118 @@ export default function CourseDashboard() {
                     <button
                       type="button"
                       disabled={submitting || isReadOnly}
-                      onClick={handleRemoveAbsence}
+                      onClick={handleClearWeekMark}
                       className="mt-3 inline-flex w-full justify-center rounded-md bg-white px-3 py-2 text-sm font-semibold text-red-600 shadow-xs ring-1 ring-inset ring-red-300 hover:bg-red-50 disabled:opacity-50 disabled:cursor-not-allowed sm:mt-0 sm:mr-auto sm:w-auto"
                     >
-                      Quitar ausencia
+                      Quitar marca
                     </button>
                   )}
+              </div>
+            </DialogPanel>
+          </div>
+        </div>
+      </Dialog>
+
+      {/* Clear week grade confirmation. Reached from the X on a week that
+          already has a grade. */}
+      <Dialog
+        open={clearGradeDialogOpen}
+        onClose={() => setClearGradeDialogOpen(false)}
+        className="relative z-50"
+      >
+        <DialogBackdrop
+          transition
+          className="fixed inset-0 bg-gray-500/75 transition-opacity data-closed:opacity-0 data-enter:duration-300 data-enter:ease-out data-leave:duration-200 data-leave:ease-in"
+        />
+
+        <div className="fixed inset-0 z-50 w-screen overflow-y-auto">
+          <div className="flex min-h-full items-end justify-center p-4 text-center sm:items-center sm:p-0">
+            <DialogPanel
+              transition
+              className="relative w-full transform overflow-hidden rounded-lg bg-white px-4 pt-5 pb-4 text-left shadow-xl transition-all data-closed:translate-y-4 data-closed:opacity-0 data-enter:duration-300 data-enter:ease-out data-leave:duration-200 data-leave:ease-in sm:my-8 sm:w-full sm:max-w-lg sm:p-6 data-closed:sm:translate-y-0 data-closed:sm:scale-95"
+            >
+              <DialogTitle
+                as="h3"
+                className="text-base font-semibold text-gray-900"
+              >
+                {`Quitar nota - Semana ${selectedDailyWorkWeek ?? ""}`}
+              </DialogTitle>
+
+              <div className="mt-4 rounded-md bg-gray-50 p-3 text-sm text-gray-700">
+                {`La semana ${
+                  selectedDailyWorkWeek ?? ""
+                } quedará sin calificar. Seguirá contando para el promedio de trabajo cotidiano, así que hasta que le pongas una nota contará como cero.`}
+              </div>
+
+              <div className="mt-5 sm:mt-4 sm:flex sm:flex-row-reverse">
+                <button
+                  type="button"
+                  disabled={submitting || isReadOnly}
+                  onClick={handleClearWeekGrade}
+                  className="inline-flex w-full justify-center rounded-md bg-red-600 px-3 py-2 text-sm font-semibold text-white shadow-xs hover:bg-red-500 disabled:opacity-50 disabled:cursor-not-allowed sm:ml-3 sm:w-auto"
+                >
+                  {submitting ? "Quitando..." : "Quitar nota"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setClearGradeDialogOpen(false)}
+                  className="mt-3 inline-flex w-full justify-center rounded-md bg-white px-3 py-2 text-sm font-semibold text-gray-900 shadow-xs ring-1 ring-inset ring-gray-300 hover:bg-gray-50 sm:mt-0 sm:w-auto"
+                >
+                  Cancelar
+                </button>
+              </div>
+            </DialogPanel>
+          </div>
+        </div>
+      </Dialog>
+
+      {/* Clear week mark confirmation. Reached from the X on a mark that is
+          already set; the week goes back to plain "sin calificar". */}
+      <Dialog
+        open={clearMarkDialogOpen}
+        onClose={() => setClearMarkDialogOpen(false)}
+        className="relative z-50"
+      >
+        <DialogBackdrop
+          transition
+          className="fixed inset-0 bg-gray-500/75 transition-opacity data-closed:opacity-0 data-enter:duration-300 data-enter:ease-out data-leave:duration-200 data-leave:ease-in"
+        />
+
+        <div className="fixed inset-0 z-50 w-screen overflow-y-auto">
+          <div className="flex min-h-full items-end justify-center p-4 text-center sm:items-center sm:p-0">
+            <DialogPanel
+              transition
+              className="relative w-full transform overflow-hidden rounded-lg bg-white px-4 pt-5 pb-4 text-left shadow-xl transition-all data-closed:translate-y-4 data-closed:opacity-0 data-enter:duration-300 data-enter:ease-out data-leave:duration-200 data-leave:ease-in sm:my-8 sm:w-full sm:max-w-lg sm:p-6 data-closed:sm:translate-y-0 data-closed:sm:scale-95"
+            >
+              <DialogTitle
+                as="h3"
+                className="text-base font-semibold text-gray-900"
+              >
+                {`Quitar marca - Semana ${selectedAbsenceWeek ?? ""}`}
+              </DialogTitle>
+
+              <div className="mt-4 rounded-md bg-gray-50 p-3 text-sm text-gray-700">
+                {`La semana ${
+                  selectedAbsenceWeek ?? ""
+                } volverá a contar para el promedio de trabajo cotidiano y quedará sin calificar, lista para que le pongas nota.`}
+              </div>
+
+              <div className="mt-5 sm:mt-4 sm:flex sm:flex-row-reverse">
+                <button
+                  type="button"
+                  disabled={submitting || isReadOnly}
+                  onClick={handleClearWeekMark}
+                  className="inline-flex w-full justify-center rounded-md bg-red-600 px-3 py-2 text-sm font-semibold text-white shadow-xs hover:bg-red-500 disabled:opacity-50 disabled:cursor-not-allowed sm:ml-3 sm:w-auto"
+                >
+                  {submitting ? "Quitando..." : "Quitar marca"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setClearMarkDialogOpen(false)}
+                  className="mt-3 inline-flex w-full justify-center rounded-md bg-white px-3 py-2 text-sm font-semibold text-gray-900 shadow-xs ring-1 ring-inset ring-gray-300 hover:bg-gray-50 sm:mt-0 sm:w-auto"
+                >
+                  Cancelar
+                </button>
               </div>
             </DialogPanel>
           </div>

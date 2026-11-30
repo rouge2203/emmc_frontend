@@ -94,7 +94,17 @@ function de(label: string): string {
  * them can never show three different averages for the same course.
  * ---------------------------------------------------------------------- */
 
-export type AbsenceKind = "justificada" | "injustificada";
+/**
+ * What a week can be marked as. Despite the name, not all of these are
+ * absences: `feriado` is a week the school held no class, and `no_califica` is
+ * a week the teacher is not grading. Mirrors `Weekly_Absence.KIND_CHOICES` in
+ * backend_emmc/api/models/users/models_courses.py.
+ */
+export type AbsenceKind =
+  | "justificada"
+  | "injustificada"
+  | "feriado"
+  | "no_califica";
 
 export interface WeeklyAbsence {
   week: number;
@@ -102,27 +112,50 @@ export interface WeeklyAbsence {
   reason: string | null;
 }
 
+/**
+ * The kinds that take their week out of the average entirely. Only an
+ * injustificada stays in, as a zero. Mirrors `Weekly_Absence.UNCOUNTED_KINDS`
+ * on the backend; the two must agree or the grade shown here and the weeks the
+ * API demands before closing the course drift apart.
+ */
+export const UNCOUNTED_KINDS: readonly AbsenceKind[] = [
+  "justificada",
+  "feriado",
+  "no_califica",
+];
+
+/** How each kind reads in the UI. */
+export const ABSENCE_KIND_LABELS: Record<AbsenceKind, string> = {
+  justificada: "Ausencia justificada",
+  injustificada: "Ausencia injustificada",
+  feriado: "Feriado",
+  no_califica: "No se califica",
+};
+
+/** True when this kind leaves its week out of the average. */
+export function isUncountedKind(kind: AbsenceKind): boolean {
+  return UNCOUNTED_KINDS.includes(kind);
+}
+
 /** Weeks that leave the average entirely. */
-export function justifiedWeeks(absences: WeeklyAbsence[]): Set<number> {
+export function uncountedWeeks(absences: WeeklyAbsence[]): Set<number> {
   return new Set(
-    (absences ?? [])
-      .filter((a) => a.kind === "justificada")
-      .map((a) => a.week),
+    (absences ?? []).filter((a) => isUncountedKind(a.kind)).map((a) => a.week),
   );
 }
 
 /**
  * How many weeks the average actually divides by: the course's weeks minus the
- * justified absences. An unjustified absence stays in, counting as a zero.
+ * ones that do not count. An unjustified absence stays in, counting as a zero.
  */
 export function countedWeekCount(
   weekDuration: number,
   absences: WeeklyAbsence[],
 ): number {
-  const justified = justifiedWeeks(absences);
+  const uncounted = uncountedWeeks(absences);
   let counted = 0;
   for (let week = 1; week <= weekDuration; week++) {
-    if (!justified.has(week)) counted++;
+    if (!uncounted.has(week)) counted++;
   }
   return counted;
 }
@@ -131,8 +164,8 @@ export function countedWeekCount(
  * The trabajo cotidiano share of the final grade, from 0 to 50.
  *
  * Each counted week is worth 10 points, and so is each "Asistencia a Recital".
- * A week with no grade counts as zero; a week with a justified absence is not
- * counted at all, on either side of the division.
+ * A week with no grade counts as zero; a week marked justificada, feriado or
+ * no_califica is not counted at all, on either side of the division.
  */
 export function dailyWorkPercentage(input: {
   weekDuration: number;
@@ -141,12 +174,12 @@ export function dailyWorkPercentage(input: {
   asistenciaGrades: (number | null)[];
 }): number {
   const { weekDuration, weekPoints, absences, asistenciaGrades } = input;
-  const justified = justifiedWeeks(absences);
+  const uncounted = uncountedWeeks(absences);
 
   let totalPoints = 0;
   let countedWeeks = 0;
   for (let week = 1; week <= weekDuration; week++) {
-    if (justified.has(week)) continue;
+    if (uncounted.has(week)) continue;
     countedWeeks++;
     totalPoints += weekPoints(week) ?? 0;
   }

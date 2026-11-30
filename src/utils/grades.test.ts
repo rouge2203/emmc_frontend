@@ -142,6 +142,31 @@ describe("countedWeekCount", () => {
       countedWeekCount(16, [{ week: 3, kind: "injustificada", reason: null }]),
     ).toBe(16);
   });
+
+  it("drops the weeks marked feriado", () => {
+    expect(
+      countedWeekCount(16, [
+        { week: 5, kind: "feriado", reason: "Semana Santa" },
+      ]),
+    ).toBe(15);
+  });
+
+  it("drops the weeks marked no califica", () => {
+    expect(
+      countedWeekCount(16, [{ week: 5, kind: "no_califica", reason: null }]),
+    ).toBe(15);
+  });
+
+  it("drops every uncounted kind together", () => {
+    expect(
+      countedWeekCount(16, [
+        { week: 2, kind: "justificada", reason: null },
+        { week: 5, kind: "feriado", reason: null },
+        { week: 8, kind: "no_califica", reason: null },
+        { week: 11, kind: "injustificada", reason: null },
+      ]),
+    ).toBe(13);
+  });
 });
 
 describe("dailyWorkPercentage", () => {
@@ -179,6 +204,29 @@ describe("dailyWorkPercentage", () => {
           { week: 3, kind: "justificada", reason: "Cita médica" },
           { week: 9, kind: "justificada", reason: null },
         ],
+        asistenciaGrades: [],
+      }),
+    ).toBe(50);
+  });
+
+  it("averages a feriado out of the division", () => {
+    // 16 weeks, 1 feriado, the other 15 perfect: still full marks.
+    expect(
+      dailyWorkPercentage({
+        weekDuration: 16,
+        weekPoints: (week) => (week === 5 ? null : 10),
+        absences: [{ week: 5, kind: "feriado", reason: "Semana Santa" }],
+        asistenciaGrades: [],
+      }),
+    ).toBe(50);
+  });
+
+  it("averages a no califica out of the division", () => {
+    expect(
+      dailyWorkPercentage({
+        weekDuration: 16,
+        weekPoints: (week) => (week === 5 ? null : 10),
+        absences: [{ week: 5, kind: "no_califica", reason: null }],
         asistenciaGrades: [],
       }),
     ).toBe(50);

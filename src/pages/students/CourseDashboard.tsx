@@ -33,8 +33,10 @@ import CourseProgram, {
 import {
   countedWeekCount,
   dailyWorkPercentage,
+  uncountedWeeks,
   type WeeklyAbsence,
 } from "../../utils/grades";
+import { WeekMarkBadge } from "../../components/WeekMarkBadge";
 
 interface Schedule {
   id: number;
@@ -438,29 +440,20 @@ export default function CourseDashboard() {
                               Semana {week}
                             </h3>
                             {absences.find((a) => a.week === week) && (
-                              <span
-                                title={
-                                  absences.find((a) => a.week === week)
-                                    ?.reason ?? undefined
+                              <WeekMarkBadge
+                                kind={
+                                  absences.find((a) => a.week === week)!.kind
                                 }
-                                className={`inline-flex items-center rounded-md px-1.5 py-0.5 text-xs font-medium ring-1 ring-inset ${
+                                reason={
                                   absences.find((a) => a.week === week)
-                                    ?.kind === "justificada"
-                                    ? "bg-blue-50 text-blue-700 ring-blue-200"
-                                    : "bg-red-50 text-red-700 ring-red-200"
-                                }`}
-                              >
-                                {absences.find((a) => a.week === week)?.kind ===
-                                "justificada"
-                                  ? "Ausencia justificada"
-                                  : "Ausencia injustificada"}
-                              </span>
+                                    ?.reason ?? null
+                                }
+                              />
                             )}
-                            {/* A justified week is out of the average, so
+                            {/* An uncounted week is out of the average, so
                                 "Sin calificar" there would read as a missing
                                 grade rather than as one that does not exist. */}
-                            {absences.find((a) => a.week === week)?.kind !==
-                              "justificada" && (
+                            {!uncountedWeeks(absences).has(week) && (
                               <span className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs font-medium ring-1 ring-inset ring-gray-200">
                                 <BiCalendarEdit className="h-3 w-3" />
                                 {getDailyWorkGrade(week) !== null ? (
@@ -778,7 +771,7 @@ export default function CourseDashboard() {
                   )} de ${enrollment.week_duration} semanas (${
                     enrollment.week_duration -
                     countedWeekCount(enrollment.week_duration, absences)
-                  } con ausencia justificada)`}
+                  } sin calificar)`}
                 </p>
               )}
             </div>
