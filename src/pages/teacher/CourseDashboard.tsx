@@ -45,8 +45,11 @@ import CourseProgram, {
 import { FaExclamation } from "react-icons/fa";
 import {
   ABSENCE_KIND_LABELS,
+  asistenciaRecitalGrades,
+  concertPercentage,
   countedWeekCount,
   dailyWorkPercentage,
+  examPercentage,
   formatGrade,
   isPartialGradeInput,
   isUncountedKind,
@@ -1125,10 +1128,9 @@ export default function CourseDashboard() {
 
   // Grade calculations
   /** Every "Asistencia a Recital N", which is worth 10 points like a week. */
-  const getAsistenciaRecitals = () =>
-    courseData?.assignments.filter(
-      (a) => a.is_concert && /^Asistencia a Recital \d+$/.test(a.title),
-    ) ?? [];
+  /* The three parts of the final grade all come from src/utils/grades.ts, so
+     this page, the student's and the admin's cannot disagree about the same
+     course. They used to be copied into each page. */
 
   const calculateDailyWorkPercentage = (): number => {
     if (!dailyWork || !courseData) return 0;
@@ -1136,39 +1138,18 @@ export default function CourseDashboard() {
       weekDuration: courseData.enrollment.week_duration,
       weekPoints: getDailyWorkGrade,
       absences,
-      asistenciaGrades: getAsistenciaRecitals().map((a) => a.grade),
+      asistenciaGrades: asistenciaRecitalGrades(courseData.assignments),
     });
   };
 
   const calculateExamPercentage = (): number => {
     if (!courseData) return 0;
-    const examAssignment = courseData.assignments.find((a) => a.is_exam);
-    if (
-      !examAssignment ||
-      examAssignment.grade === null ||
-      examAssignment.points === null
-    )
-      return 0;
-    // 40% of final grade
-    return (examAssignment.grade / examAssignment.points) * 40;
+    return examPercentage(courseData.assignments);
   };
 
   const calculateConcertPercentage = (): number => {
     if (!courseData) return 0;
-
-    // Only consider "Participación en Recital" assignment
-    const participacionRecital = courseData.assignments.find(
-      (a) => a.is_concert && a.title === "Participación en Recital",
-    );
-
-    if (!participacionRecital || participacionRecital.points === null) return 0;
-
-    const grade = participacionRecital.grade ?? 0;
-    const maxPoints = participacionRecital.points;
-
-    if (maxPoints === 0) return 0;
-    // 10% of final grade
-    return (grade / maxPoints) * 10;
+    return concertPercentage(courseData.assignments);
   };
 
   /**

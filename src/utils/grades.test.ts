@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  asistenciaRecitalGrades,
+  concertPercentage,
   countedWeekCount,
   dailyWorkPercentage,
+  examPercentage,
+  finalGrade,
   formatGrade,
   isPartialGradeInput,
   parseGradeInput,
@@ -280,5 +284,139 @@ describe("dailyWorkPercentage", () => {
         asistenciaGrades: [],
       }),
     ).toBe(0);
+  });
+});
+
+
+/* -------------------------------------------------------------------------
+ * The other two parts of the final grade, and the sum.
+ *
+ * These used to be copied into the teacher, student and admin pages. The
+ * copies agreed, but nothing made them agree -- the point of these tests is
+ * that there is now one implementation for all three.
+ * ---------------------------------------------------------------------- */
+
+const asistencia = (n: number, grade: number | null) => ({
+  title: `Asistencia a Recital ${n}`,
+  is_concert: true,
+  is_exam: false,
+  grade,
+  points: 10,
+});
+
+const participacion = (grade: number | null, points: number | null = 10) => ({
+  title: "Participación en Recital",
+  is_concert: true,
+  is_exam: false,
+  grade,
+  points,
+});
+
+const examen = (grade: number | null, points: number | null = 100) => ({
+  title: "Examen Final",
+  is_concert: false,
+  is_exam: true,
+  grade,
+  points,
+});
+
+describe("asistenciaRecitalGrades", () => {
+  it("takes the numbered asistencias only", () => {
+    expect(
+      asistenciaRecitalGrades([
+        asistencia(1, 10),
+        asistencia(2, 5),
+        participacion(10),
+        examen(80),
+      ]),
+    ).toEqual([10, 5]);
+  });
+
+  it("leaves out a concert whose title is not an asistencia", () => {
+    // "Participación en Recital" is the 10% part, never part of the average.
+    expect(asistenciaRecitalGrades([participacion(10)])).toEqual([]);
+  });
+
+  it("keeps an ungraded asistencia, which counts as zero", () => {
+    expect(asistenciaRecitalGrades([asistencia(1, null)])).toEqual([null]);
+  });
+});
+
+describe("examPercentage", () => {
+  it("scales the exam to 40 points of the final grade", () => {
+    expect(examPercentage([examen(85)])).toBe(34);
+  });
+
+  it("gives nothing while the exam is ungraded", () => {
+    expect(examPercentage([examen(null)])).toBe(0);
+  });
+
+  it("gives nothing when there is no exam", () => {
+    expect(examPercentage([asistencia(1, 10)])).toBe(0);
+  });
+});
+
+describe("concertPercentage", () => {
+  it("scales the participación to 10 points of the final grade", () => {
+    expect(concertPercentage([participacion(8)])).toBe(8);
+  });
+
+  it("counts an ungraded participación as zero rather than skipping it", () => {
+    expect(concertPercentage([participacion(null)])).toBe(0);
+  });
+
+  it("ignores the asistencias, which belong to the average", () => {
+    expect(concertPercentage([asistencia(1, 10), participacion(5)])).toBe(5);
+  });
+
+  it("does not divide by zero when the participación is worth no points", () => {
+    expect(concertPercentage([participacion(5, 0)])).toBe(0);
+  });
+});
+
+describe("finalGrade", () => {
+  it("adds the three parts", () => {
+    // 16 perfect weeks + 3 perfect asistencias = 50, exam 85/100 = 34,
+    // participación 8/10 = 8.
+    expect(
+      finalGrade({
+        weekDuration: 16,
+        weekPoints: () => 10,
+        absences: [],
+        assignments: [
+          asistencia(1, 10),
+          asistencia(2, 10),
+          asistencia(3, 10),
+          participacion(8),
+          examen(85),
+        ],
+      }),
+    ).toBeCloseTo(92, 5);
+  });
+
+  it("is zero for a course with nothing graded", () => {
+    expect(
+      finalGrade({
+        weekDuration: 16,
+        weekPoints: () => null,
+        absences: [],
+        assignments: [participacion(null), examen(null)],
+      }),
+    ).toBe(0);
+  });
+
+  it("leaves uncounted weeks out of its trabajo cotidiano part", () => {
+    // 16 weeks, 2 uncounted, the other 14 perfect: the full 50 again.
+    expect(
+      finalGrade({
+        weekDuration: 16,
+        weekPoints: (week) => (week === 3 || week === 5 ? null : 10),
+        absences: [
+          { week: 3, kind: "feriado", reason: null },
+          { week: 5, kind: "no_califica", reason: null },
+        ],
+        assignments: [participacion(10), examen(100)],
+      }),
+    ).toBeCloseTo(100, 5);
   });
 });

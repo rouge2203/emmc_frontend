@@ -193,3 +193,87 @@ export function dailyWorkPercentage(input: {
 
   return (totalPoints / maxPossible) * 50;
 }
+
+/* -------------------------------------------------------------------------
+ * Examen final (40%), participación en recital (10%), and the sum
+ *
+ * These three lived as identical copies in the teacher, student and admin
+ * pages. The copies happened to agree, but nothing made them: a change to one
+ * was a silent disagreement about the same student's grade, which is exactly
+ * what `dailyWorkPercentage` was extracted to prevent. One implementation now
+ * serves all three.
+ * ---------------------------------------------------------------------- */
+
+/** The part of an assignment these formulas read. */
+export interface GradedItem {
+  title: string;
+  is_exam: boolean;
+  is_concert: boolean;
+  grade: number | null;
+  points: number | null;
+}
+
+/** The 10% part is this one concert, by title. */
+const PARTICIPACION_TITLE = "Participación en Recital";
+
+/** The asistencias that belong to the trabajo cotidiano average. */
+const ASISTENCIA_TITLE = /^Asistencia a Recital \d+$/;
+
+/**
+ * The "Asistencia a Recital N" grades, each worth one week of trabajo
+ * cotidiano. "Participación en Recital" is a concert too but is the separate
+ * 10% part, so it must never land here.
+ */
+export function asistenciaRecitalGrades(
+  assignments: GradedItem[],
+): (number | null)[] {
+  return (assignments ?? [])
+    .filter((a) => a.is_concert && ASISTENCIA_TITLE.test(a.title))
+    .map((a) => a.grade);
+}
+
+/**
+ * The examen final's share, from 0 to 40.
+ *
+ * An ungraded exam contributes nothing *yet* — unlike the participación, it is
+ * not treated as a zero, because the course cannot close until it is graded.
+ */
+export function examPercentage(assignments: GradedItem[]): number {
+  const exam = (assignments ?? []).find((a) => a.is_exam);
+  if (!exam || exam.grade === null || exam.points === null) return 0;
+  if (exam.points === 0) return 0;
+  return (exam.grade / exam.points) * 40;
+}
+
+/**
+ * The participación en recital's share, from 0 to 10. An ungraded one counts
+ * as a zero.
+ */
+export function concertPercentage(assignments: GradedItem[]): number {
+  const participacion = (assignments ?? []).find(
+    (a) => a.is_concert && a.title === PARTICIPACION_TITLE,
+  );
+  if (!participacion || participacion.points === null) return 0;
+  if (participacion.points === 0) return 0;
+  return ((participacion.grade ?? 0) / participacion.points) * 10;
+}
+
+/** The whole final grade, 0 to 100: 50% + 40% + 10%. */
+export function finalGrade(input: {
+  weekDuration: number;
+  weekPoints: (week: number) => number | null;
+  absences: WeeklyAbsence[];
+  assignments: GradedItem[];
+}): number {
+  const { weekDuration, weekPoints, absences, assignments } = input;
+  return (
+    dailyWorkPercentage({
+      weekDuration,
+      weekPoints,
+      absences,
+      asistenciaGrades: asistenciaRecitalGrades(assignments),
+    }) +
+    examPercentage(assignments) +
+    concertPercentage(assignments)
+  );
+}

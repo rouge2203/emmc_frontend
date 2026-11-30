@@ -31,8 +31,11 @@ import CourseProgram, {
   COURSE_PROGRAM_WEEK,
 } from "../../components/CourseProgram";
 import {
+  asistenciaRecitalGrades,
+  concertPercentage,
   countedWeekCount,
   dailyWorkPercentage,
+  examPercentage,
   uncountedWeeks,
   type WeeklyAbsence,
 } from "../../utils/grades";
@@ -212,41 +215,18 @@ export default function CourseDashboard() {
         (dailyWork[`week${week}_points` as keyof DailyWork] as number | null) ??
         null,
       absences,
-      asistenciaGrades: courseData.assignments
-        .filter((a) => a.is_concert && /^Asistencia a Recital \d+$/.test(a.title))
-        .map((a) => a.grade),
+      asistenciaGrades: asistenciaRecitalGrades(courseData.assignments),
     });
   };
 
   const calculateExamPercentage = (): number => {
     if (!courseData) return 0;
-    const examAssignment = courseData.assignments.find((a) => a.is_exam);
-    if (
-      !examAssignment ||
-      examAssignment.grade === null ||
-      examAssignment.points === null
-    )
-      return 0;
-    // 40% of final grade
-    return (examAssignment.grade / examAssignment.points) * 40;
+    return examPercentage(courseData.assignments);
   };
 
   const calculateConcertPercentage = (): number => {
     if (!courseData) return 0;
-
-    // Only consider "Participación en Recital" assignment
-    const participacionRecital = courseData.assignments.find(
-      (a) => a.is_concert && a.title === "Participación en Recital",
-    );
-
-    if (!participacionRecital || participacionRecital.points === null) return 0;
-
-    const grade = participacionRecital.grade ?? 0;
-    const maxPoints = participacionRecital.points;
-
-    if (maxPoints === 0) return 0;
-    // 10% of final grade
-    return (grade / maxPoints) * 10;
+    return concertPercentage(courseData.assignments);
   };
 
   const calculateFinalGrade = (): number => {
