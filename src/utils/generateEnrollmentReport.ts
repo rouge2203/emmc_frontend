@@ -892,11 +892,11 @@ export async function generateProfessorReport(
   const sp = (n: number) => Number((n * scale).toFixed(2));
   const collator = new Intl.Collator("es", { sensitivity: "base" });
   const contentWidth = pageWidth - margin * 2;
-  // Six of the seven columns are fixed; scaled at full rate they would leave
+  // Six of the eight columns are fixed; scaled at full rate they would leave
   // Estudiante and Asignatura too narrow, so they grow only as far as
   // MIN_AUTO_COLUMN_WIDTH allows (see fixedWidthFactor).
   const widthFactor = fixedWidthFactor(
-    [10, 28, 42, 22, 16],
+    [10, 18, 28, 42, 22, 16],
     2,
     contentWidth,
     scale,
@@ -1092,6 +1092,7 @@ export async function generateProfessorReport(
       return [
         (i + 1).toString(),
         e.student_full_name,
+        e.student_carnet || "\u2014",
         subjectLabel(e),
         aula,
         horario,
@@ -1103,7 +1104,16 @@ export async function generateProfessorReport(
     autoTable(doc, {
       startY,
       head: [
-        ["#", "Estudiante", "Asignatura", "Aula", "Horario", "Estado", "Nota"],
+        [
+          "#",
+          "Estudiante",
+          "Carnet",
+          "Asignatura",
+          "Aula",
+          "Horario",
+          "Estado",
+          "Nota",
+        ],
       ],
       body: rows,
       margin: { left: margin, right: margin },
@@ -1125,13 +1135,14 @@ export async function generateProfessorReport(
       },
       columnStyles: {
         0: { cellWidth: cw(10), halign: "center" },
-        3: { cellWidth: cw(28) },
-        4: { cellWidth: cw(42) },
-        5: { cellWidth: cw(22), halign: "center" },
-        6: { cellWidth: cw(16), halign: "center" },
+        2: { cellWidth: cw(18) },
+        4: { cellWidth: cw(28) },
+        5: { cellWidth: cw(42) },
+        6: { cellWidth: cw(22), halign: "center" },
+        7: { cellWidth: cw(16), halign: "center" },
       },
       didParseCell: (data) => {
-        if (data.section === "body" && data.column.index === 5) {
+        if (data.section === "body" && data.column.index === 6) {
           // Indexes the same array the body rows were built from, so the status
           // tint still lands on the right row now that they are sorted.
           const status = sortedGroup[data.row.index]?.status;
